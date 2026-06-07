@@ -24,8 +24,15 @@ MOCK_FEED_ARTICLES = [
 ]
 
 async def analyze_feed_with_agent():
-    # Inject your Gemini API key into the runtime environment variables
-    os.environ["GEMINI_API_KEY"] = "Enter Key Here"
+    # SECURE UPDATE: Dynamically fetch the API key from the environment/hosting vault
+    if "GEMINI_API_KEY" not in os.environ:
+        api_key = os.getenv("GEMINI_API_KEY")
+        if not api_key:
+            raise ValueError(
+                "GEMINI_API_KEY not found. Please set it in your local environment "
+                "variables or add it to your Streamlit Advanced Secrets panel."
+            )
+        os.environ["GEMINI_API_KEY"] = api_key
 
     # Inject our contextual custom scripts directly into the Antigravity Agent Configuration
     config = LocalAgentConfig(
