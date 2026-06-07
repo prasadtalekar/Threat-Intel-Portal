@@ -1,9 +1,8 @@
-Plaintext
 streamlit
 pandas
 requests
 urllib3
 beautifulsoup4
 openpyxl
+protobuf==5.26.1
 google-antigravity
-protobuf>=5.26.0
