@@ -24,7 +24,7 @@ MOCK_FEED_ARTICLES = [
 ]
 
 async def analyze_feed_with_agent():
-    # SECURE UPDATE: Dynamically fetch the API key from the environment/hosting vault
+    # Fetch the API key from the environment/hosting vault dynamically
     if "GEMINI_API_KEY" not in os.environ:
         api_key = os.getenv("GEMINI_API_KEY")
         if not api_key:
@@ -34,49 +34,42 @@ async def analyze_feed_with_agent():
             )
         os.environ["GEMINI_API_KEY"] = api_key
 
-    # Inject our contextual custom scripts directly into the Antigravity Agent Configuration
     config = LocalAgentConfig(
         system_instructions=(
-            "You are a Senior Cyber Threat Intel Analyst. Analyze articles using the provided tools. "
-            "For each article, extract all CVEs, run 'check_environment_cves' if any CVEs exist, "
-            "and always run 'check_technology_keywords' on the text. Return a clean breakdown."
+            "You are a Senior Cyber Threat Intel Analyst. You will be given a batch of multiple articles. "
+            "Analyze all of them together. For each article, extract CVEs, run 'check_environment_cves' if they exist, "
+            "and run 'check_technology_keywords'. Return the output as a clear structured breakdown for each article "
+            "so the user can distinguish the results easily."
         ),
         tools=[check_environment_cves, check_technology_keywords]
     )
     
-    analyzed_results = []
+    # 📦 FREE TIER FIX: Bundle all articles into a single multi-article prompt string
+    batched_prompt = "Please analyze the following batch of threat intelligence items:\n\n"
+    for idx, item in enumerate(MOCK_FEED_ARTICLES):
+        batched_prompt += f"--- ITEM #{idx+1} ---\nSource: {item['source']}\nTitle: {item['title']}\nContent: {item['body']}\n\n"
+    
     async with Agent(config) as agent:
-        for item in MOCK_FEED_ARTICLES:
-            prompt = f"Analyze this article source: {item['source']}. Title: {item['title']}. Content: {item['body']}"
-            response = await agent.chat(prompt)
+        # This makes exactly ONE API request for the entire feed
+        response = await agent.chat(batched_prompt)
+        
+        full_analysis_text = ""
+        async for token in response:
+            full_analysis_text += token
             
-            full_analysis_text = ""
-            async for token in response:
-                full_analysis_text += token
-                
-            analyzed_results.append({
-                "source": item["source"],
-                "title": item["title"],
-                "body": item["body"],
-                "analysis": full_analysis_text
-            })
-    return analyzed_results
+    return full_analysis_text
 
 if st.button("🔄 Sync & Poll Threat Channels"):
-    with st.spinner("Antigravity Multi-Agent orchestration executing under-the-hood..."):
+    with st.spinner("Antigravity executing a single batched multi-agent prompt..."):
         try:
-            # Safely spin up the async event loop for the Streamlit process
-            results = asyncio.run(analyze_feed_with_agent())
+            # Execute the single consolidated batch request
+            batch_result = asyncio.run(analyze_feed_with_agent())
             st.success("Sync Complete!")
             st.markdown("---")
             
-            for article in results:
-                with st.container():
-                    st.markdown(f"**📰 Source:** {article['source']}")
-                    st.subheader(article['title'])
-                    st.write(article['body'])
-                    with st.expander("🔍 View Antigravity Analyst Insights & Matching Metrics"):
-                        st.info(article['analysis'])
-                    st.markdown("---")
+            # Display the combined analyst overview on screen
+            st.subheader("📋 Consolidated Threat Analysis Report")
+            st.info(batch_result)
+            
         except Exception as e:
             st.error(f"An error occurred during execution: {e}")
