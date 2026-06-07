@@ -1,6 +1,6 @@
 # Threat-Intel-Portal
 Threat-Intel-Portal 
-# AkzoNobel Cyber-Threat Intelligence Portal (Watch Engine)
+# Cyber-Threat Intelligence Portal (Watch Engine)
 
 An enterprise-grade, automated threat intelligence pipeline designed to aggregate, scrape, and analyze security bulletins across major global channels. By cross-referencing live data streams against internal infrastructure vulnerabilities using intelligent request batching, this portal minimizes mitigation windows while optimizing API usage.
 
