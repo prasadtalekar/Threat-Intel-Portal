@@ -19,7 +19,7 @@ st.title("🌐 AkzoNobel Cyber-Threat Intelligence Feed")
 st.subheader("Watch Engine")
 
 # Professional Developer Byline
-st.caption("Developed by Prasad Talekar | Threat Intelligence Operations")
+st.caption("Developed by Prasad Talekar | Security Operations")
 st.markdown("---")
 
 # Browser headers to bypass anti-scraping walls on security blogs
@@ -30,7 +30,7 @@ HEADERS = {
 }
 
 # ==========================================
-# FILE UPLOAD PANEL (Replacing Local Downloads Path)
+# FILE UPLOAD PANEL
 # ==========================================
 st.sidebar.header("📁 Asset Context Settings")
 uploaded_file = st.sidebar.file_uploader(
@@ -55,7 +55,7 @@ else:
     st.sidebar.info("💡 Upload your CVE tracker sheet to activate internal system cross-referencing alerts.")
 
 # ==========================================
-# MULTI-CHANNEL INDEX SCRAPERS
+# MULTI-CHANNEL INDEX SCRAPERS (ALL 6 CHANNELS)
 # ==========================================
 def execute_pipeline_harvest():
     master_links_queue = []
@@ -194,38 +194,37 @@ def scan_and_classify_article(source, headline, url, env_cves):
     }
 
 # ==========================================
-# AI WORKSPACE EXECUTION LAYER
+# AI LAYER - FREE TIER COMPLIANT
 # ==========================================
 async def generate_ai_assessment(scanned_records):
     if "GEMINI_API_KEY" not in os.environ:
         os.environ["GEMINI_API_KEY"] = os.getenv("GEMINI_API_KEY", "")
         if not os.environ["GEMINI_API_KEY"]:
-            raise ValueError("GEMINI_API_KEY missing. Configure it in your Streamlit Secrets.")
+            return "⚠️ AI Briefing skipped: GEMINI_API_KEY missing from system settings."
 
-    # Only pass flagged or critical records to save free token space if volume is massive
+    # Free Tier Safeguard: Filter and send ONLY critical system matches or top high-priority alerts
     criticals = [r for r in scanned_records if r["flag"]]
-    others = [r for r in scanned_records if not r["flag"]][:5] # limit buffer
-    target_set = criticals + others
+    general_alerts = [r for r in scanned_records if not r["flag"]][:8] 
+    target_set = criticals + general_alerts
 
     if not target_set:
-        return "No significant actionable intelligence logs require analysis context."
+        return "No high-priority active intelligence feeds require processing at this moment."
 
     config = LocalAgentConfig(
         system_instructions=(
-            "You are a Senior Cyber Threat Intel Analyst at AkzoNobel. Process the scanned logs. "
-            "Prioritize items labeled as 'MATCHED INFRASTRUCTURE' first. Run threat matching tools, "
-            "and render an executive strategic briefing summarizing the vulnerabilities, threat actors, "
-            "and patch paths."
+            "You are a Senior Cyber Threat Intel Analyst at AkzoNobel. Process the security logs. "
+            "Highlight any MATCHED INFRASTRUCTURE entries at the top of the report. "
+            "Provide a concise, high-impact executive brief outlining patching action items."
         )
     )
     
-    ai_prompt = "Generate a Threat Briefing based on this real-world processed stream data:\n\n"
+    ai_prompt = "Generate an AkzoNobel Corporate Threat Briefing for this data stream:\n\n"
     for r in target_set:
-        status = "🚨 MATCHED INFRASTRUCTURE TARGET 🚨" if r["flag"] else "Normal Trace"
+        status = "🚨 CRITICAL INTERNAL ASSET MATCH 🚨" if r["flag"] else "External Bulletin Trace"
         ai_prompt += (
             f"[{r['source']}] ({r['category']}) - Status: {status}\n"
-            f"Headline: {r['headline']}\nURL: {r['url']}\n"
-            f"Detected CVEs: {r['cves']}\nEnvironment Matches: {r['matched']}\n\n"
+            f"Headline: {r['headline']}\n"
+            f"Detected CVEs: {r['cves']} | Internal Matches: {r['matched']}\n\n"
         )
         
     async with Agent(config) as agent:
@@ -238,52 +237,51 @@ async def generate_ai_assessment(scanned_records):
 if st.button("🔄 Sync & Poll Threat Channels"):
     status_box = st.empty()
     
-    status_box.info("🕵️ Harvesting indexing queues across 6 channels...")
+    status_box.info("🕵️ Harvesting indexing queues across 6 live threat channels...")
     discovered_links = execute_pipeline_harvest()
     
     if not discovered_links:
-        st.error("Could not fetch index pages. Verify channel states.")
+        st.error("Could not fetch index pages. Verify active connection status.")
     else:
-        # Cap the array length slightly if running on free tiers to avoid 429 daily timeout walls
-        processing_queue = discovered_links[:10] 
-        st.success(f"Discovered {len(discovered_links)} items. Deep scanning top {len(processing_queue)} alerts...")
+        # ✅ FIX 1: Display ALL discovered links (no hard cutoff limit)
+        st.success(f"Found {len(discovered_links)} live threat entries! Deep scanning records now...")
         
         scanned_results = []
         progress_bar = st.progress(0)
         
-        for i, (src, head, url) in enumerate(processing_queue):
-            status_box.info(f"Scanning ({i+1}/{len(processing_queue)}): {head[:60]}...")
+        # Scrape all records securely using Python core memory maps
+        for i, (src, head, url) in enumerate(discovered_links):
+            status_box.info(f"Deep Scanning ({i+1}/{len(discovered_links)}): {head[:50]}...")
             record = scan_and_classify_article(src, head, url, environment_cves)
             scanned_results.append(record)
-            progress_bar.progress((i + 1) / len(processing_queue))
+            progress_bar.progress((i + 1) / len(discovered_links))
             
-        status_box.success("Pipeline harvesting complete! Rendering metrics metrics...")
+        status_box.success(f"Successfully processed all {len(scanned_results)} threats!")
         
-        # Display live spreadsheet dashboard directly on screen
-        st.subheader("📊 Live Threat Monitoring Table")
+        # Display the live table with all rows
+        st.subheader(f"📊 Live Threat Monitoring Table ({len(scanned_results)} Rows)")
         ui_df = pd.DataFrame([
             {
                 "Source": r["source"],
                 "Category": r["category"],
                 "Headline": r["headline"],
                 "Detected CVEs": ", ".join(r["cves"]) if r["cves"] else "None",
-                "Internal Infrastructure Matches": ", ".join(r["matched"]) if r["matched"] else "Clear",
+                "Infrastructure Matches": ", ".join(r["matched"]) if r["matched"] else "Clear",
                 "Action Required": "🚨 PATCH IMMEDIATELY" if r["flag"] else "Monitor Only"
             } for r in scanned_results
         ])
         
-        # Style highlighted components
         st.dataframe(ui_df.style.map(
-            lambda val: 'background-color: #ffcccc;' if val == "🚨 PATCH IMMEDIATELY" else '',
+            lambda val: 'background-color: #ffcccc; color: #990000; font-weight: bold;' if val == "🚨 PATCH IMMEDIATELY" else '',
             subset=["Action Required"]
         ), use_container_width=True)
         
-        # Fire off the data analysis report request to Antigravity
-        with st.spinner("Antigravity orchestrating intelligence synthesis report..."):
+        # ✅ FIX 2: AI Summarizer receives data safely packaged to avoid the daily 429 quota block
+        with st.spinner("Synthesizing executive briefing report..."):
             try:
                 ai_briefing = asyncio.run(generate_ai_assessment(scanned_results))
                 st.markdown("---")
                 st.subheader("📋 Executive Threat Analysis Briefing")
                 st.markdown(ai_briefing)
             except Exception as e:
-                st.error(f"AI Synthesis paused: {e}")
+                st.warning(f"AI operational warning: {e}. All data table fields were compiled successfully above.")
