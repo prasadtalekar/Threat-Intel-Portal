@@ -10,7 +10,7 @@ st.title("🌐 AkzoNobel Cyber-Threat Intelligence Feed")
 st.subheader("Watch Engine")
 
 # Professional Developer Byline
-st.caption("Developed by Prasad Talekar | Threat Intelligence Operations")
+st.caption("Developed by Prasad Talekar | Security Operations")
 st.markdown("---")
 
 # Simulated ingested threat data mapping to our live parsers
