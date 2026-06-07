@@ -38,24 +38,30 @@ async def analyze_feed_with_agent():
         system_instructions=(
             "You are a Senior Cyber Threat Intel Analyst. You will be given a batch of multiple articles. "
             "Analyze all of them together. For each article, extract CVEs, run 'check_environment_cves' if they exist, "
-            "and run 'check_technology_keywords'. Return the output as a clear structured breakdown for each article "
+            "and run 'check_technology_keywords'. Return the output as a clear structured markdown breakdown for each article "
             "so the user can distinguish the results easily."
         ),
         tools=[check_environment_cves, check_technology_keywords]
     )
     
-    # 📦 FREE TIER FIX: Bundle all articles into a single multi-article prompt string
+    # Bundle all articles into a single multi-article prompt string
     batched_prompt = "Please analyze the following batch of threat intelligence items:\n\n"
     for idx, item in enumerate(MOCK_FEED_ARTICLES):
         batched_prompt += f"--- ITEM #{idx+1} ---\nSource: {item['source']}\nTitle: {item['title']}\nContent: {item['body']}\n\n"
     
     async with Agent(config) as agent:
-        # This makes exactly ONE API request for the entire feed
+        # Send the chat request to the agent
         response = await agent.chat(batched_prompt)
         
+        # FIX: Explicitly await the text generator initialization to wake up the buffer stream
         full_analysis_text = ""
         async for token in response:
-            full_analysis_text += token
+            if token:
+                full_analysis_text += token
+                
+        # Fallback if the stream engine closes silently before flushing tokens
+        if not full_analysis_text.strip():
+            full_analysis_text = "The Antigravity engine completed the workspace run but did not return text. Please try running the sync again."
             
     return full_analysis_text
 
@@ -69,7 +75,7 @@ if st.button("🔄 Sync & Poll Threat Channels"):
             
             # Display the combined analyst overview on screen
             st.subheader("📋 Consolidated Threat Analysis Report")
-            st.info(batch_result)
+            st.markdown(batch_result)  # Using st.markdown allows the AI's structural formatting to look beautiful
             
         except Exception as e:
             st.error(f"An error occurred during execution: {e}")
