@@ -6,8 +6,13 @@ from google.antigravity import Agent, LocalAgentConfig
 from intel_agent import check_environment_cves, check_technology_keywords
 
 st.set_page_config(layout="wide", page_title="Custom Feedly Threat Portal")
-st.title("🌐 Enterprise Cyber-Threat Intelligence Feed")
-st.subheader("Automated Tech Stack & CVE Blending Engine powered by Google Antigravity")
+st.title("🌐 AkzoNobel Cyber-Threat Intelligence Feed")
+st.subheader("Watch Engine")
+
+# 🏛️ Professional Developer Byline (Subtle and Muted)
+st.caption("Developed by Prasad Talekar | Security Operations")
+
+st.markdown("---") # Adds a clean dividing line under your header profile
 
 # Simulated ingested threat data mapping to our live parsers
 MOCK_FEED_ARTICLES = [
