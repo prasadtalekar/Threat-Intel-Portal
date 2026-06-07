@@ -9,10 +9,9 @@ st.set_page_config(layout="wide", page_title="Custom Feedly Threat Portal")
 st.title("🌐 AkzoNobel Cyber-Threat Intelligence Feed")
 st.subheader("Watch Engine")
 
-# 🏛️ Professional Developer Byline (Subtle and Muted)
-st.caption("Developed by Prasad Talekar | Security Operations")
-
-st.markdown("---") # Adds a clean dividing line under your header profile
+# Professional Developer Byline
+st.caption("Developed by Prasad Talekar | Threat Intelligence Operations")
+st.markdown("---")
 
 # Simulated ingested threat data mapping to our live parsers
 MOCK_FEED_ARTICLES = [
@@ -43,8 +42,8 @@ async def analyze_feed_with_agent():
         system_instructions=(
             "You are a Senior Cyber Threat Intel Analyst. You will be given a batch of multiple articles. "
             "Analyze all of them together. For each article, extract CVEs, run 'check_environment_cves' if they exist, "
-            "and run 'check_technology_keywords'. Return the output as a clear structured markdown breakdown for each article "
-            "so the user can distinguish the results easily."
+            "and run 'check_technology_keywords'. Return the output as a beautifully formatted markdown report "
+            "with sections separating each item clearly."
         ),
         tools=[check_environment_cves, check_technology_keywords]
     )
@@ -58,14 +57,11 @@ async def analyze_feed_with_agent():
         # Send the chat request to the agent
         response = await agent.chat(batched_prompt)
         
-        # FIX: Explicitly await the text generator initialization to wake up the buffer stream
-        full_analysis_text = ""
-        async for token in response:
-            if token:
-                full_analysis_text += token
-                
-        # Fallback if the stream engine closes silently before flushing tokens
-        if not full_analysis_text.strip():
+        # ✅ FIXED: Await the full response text execution block to pull the compiled run data
+        full_analysis_text = await response.text()
+            
+        # Fallback security check
+        if not full_analysis_text or not full_analysis_text.strip():
             full_analysis_text = "The Antigravity engine completed the workspace run but did not return text. Please try running the sync again."
             
     return full_analysis_text
@@ -80,7 +76,7 @@ if st.button("🔄 Sync & Poll Threat Channels"):
             
             # Display the combined analyst overview on screen
             st.subheader("📋 Consolidated Threat Analysis Report")
-            st.markdown(batch_result)  # Using st.markdown allows the AI's structural formatting to look beautiful
+            st.markdown(batch_result)  
             
         except Exception as e:
             st.error(f"An error occurred during execution: {e}")
