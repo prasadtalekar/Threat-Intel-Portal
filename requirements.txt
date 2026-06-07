@@ -1,0 +1,9 @@
+Plaintext
+streamlit
+pandas
+requests
+urllib3
+beautifulsoup4
+openpyxl
+google-antigravity
+protobuf>=5.26.0
