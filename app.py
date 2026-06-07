@@ -11,7 +11,7 @@ from bs4 import BeautifulSoup
 import streamlit as st
 from google.antigravity import Agent, LocalAgentConfig
 
-# Suppress SSL warnings for legacy corporate endpoints
+# Suppress SSL warnings
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 st.set_page_config(layout="wide", page_title="AkzoNobel Threat Portal")
@@ -19,43 +19,81 @@ st.title("🌐 AkzoNobel Cyber-Threat Intelligence Feed")
 st.subheader("Watch Engine")
 
 # Professional Developer Byline
-st.caption("Developed by Prasad Talekar | Security Operations")
+st.caption("Developed by Prasad Talekar | Threat Intelligence Operations")
 st.markdown("---")
 
-# Browser headers to bypass anti-scraping walls on security blogs
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-    "Accept-Language": "en-US,en;q=0.9"
 }
 
 # ==========================================
-# FILE UPLOAD PANEL
+# FILE TYPE & COLUMN VALIDATION ENGINE
 # ==========================================
 st.sidebar.header("📁 Asset Context Settings")
 uploaded_file = st.sidebar.file_uploader(
-    "Upload internal_cves.xlsx Profile", 
-    type=["xlsx"], 
-    help="Upload your spreadsheet containing active corporate asset infrastructure CVE columns."
+    "Upload New Environment Profile", 
+    type=["xlsx", "xls", "csv"], 
+    help="Upload an updated .csv, .xls, or .xlsx spreadsheet containing a 'CVE' column."
 )
 
 environment_cves = set()
+REPO_FILE_PATH = "internal_cves.xlsx"
+use_repository_fallback = False
+
+# 1. Evaluate User Upload First
 if uploaded_file is not None:
     try:
-        cve_df = pd.read_excel(uploaded_file)
-        if "CVE" not in cve_df.columns:
-            cve_col = [col for col in cve_df.columns if "cve" in col.lower()]
-            if cve_col:
-                cve_df.rename(columns={cve_col[0]: "CVE"}, inplace=True)
-        environment_cves = set(cve_df["CVE"].dropna().astype(str).str.strip().str.upper())
-        st.sidebar.success(f"Loaded {len(environment_cves)} environment targets!")
+        # Determine reader based on file extension
+        file_name = uploaded_file.name.lower()
+        if file_name.endswith('.csv'):
+            raw_df = pd.read_csv(uploaded_file)
+        else:
+            raw_df = pd.read_excel(uploaded_file)
+        
+        # Explicit Format Verification Rule
+        if "CVE" in raw_df.columns:
+            # Clean and normalize the parsed CVE values
+            environment_cves = set(raw_df["CVE"].dropna().astype(str).str.strip().str.upper())
+            st.sidebar.success(f"🔥 Using User Upload: Loaded {len(environment_cves)} targets!")
+        else:
+            # Criteria mismatch error presentation
+            st.sidebar.error(
+                "❌ Format Mismatch: The uploaded file must contain a column explicitly named 'CVE'. "
+                "Please format your file correctly or fix the header column."
+            )
+            use_repository_fallback = True
+            
     except Exception as e:
-        st.sidebar.error(f"Error reading asset file: {e}")
+        st.sidebar.error(f"⚠️ Could not read uploaded file: {e}")
+        use_repository_fallback = True
 else:
-    st.sidebar.info("💡 Upload your CVE tracker sheet to activate internal system cross-referencing alerts.")
+    # No file uploaded at all -> standard fallback route
+    use_repository_fallback = True
+
+# 2. Process Repository Fallback Route If Triggered
+if use_repository_fallback:
+    if os.path.exists(REPO_FILE_PATH):
+        try:
+            repo_df = pd.read_excel(REPO_FILE_PATH)
+            # Automatic mapping translation for internal repository files if necessary
+            if "CVE" not in repo_df.columns:
+                cve_col = [col for col in repo_df.columns if "cve" in col.lower()]
+                if cve_col:
+                    repo_df.rename(columns={cve_col[0]: "CVE"}, inplace=True)
+            
+            if "CVE" in repo_df.columns:
+                environment_cves = set(repo_df["CVE"].dropna().astype(str).str.strip().str.upper())
+                st.sidebar.info(f"📦 Using Repository Default: Loaded {len(environment_cves)} targets.")
+            else:
+                st.sidebar.error("❌ Repository default 'internal_cves.xlsx' is missing a valid 'CVE' column.")
+        except Exception as e:
+            st.sidebar.error(f"❌ Error reading repository fallback file: {e}")
+    else:
+        st.sidebar.warning("⚠️ Reference Error: No valid data found. Upload a proper spreadsheet or verify repo parameters.")
 
 # ==========================================
-# MULTI-CHANNEL INDEX SCRAPERS (ALL 6 CHANNELS)
+# MULTI-CHANNEL INDEX SCRAPERS
 # ==========================================
 def execute_pipeline_harvest():
     master_links_queue = []
@@ -165,7 +203,6 @@ def scan_and_classify_article(source, headline, url, env_cves):
     
     found_cves = {c.upper() for c in found_cves}
     
-    # Classification logic directly from your script
     h = headline.lower()
     if source in ["CISA Advisories", "Citrix Support"]:
         category = f"{source} Advisory"
@@ -202,7 +239,6 @@ async def generate_ai_assessment(scanned_records):
         if not os.environ["GEMINI_API_KEY"]:
             return "⚠️ AI Briefing skipped: GEMINI_API_KEY missing from system settings."
 
-    # Free Tier Safeguard: Filter and send ONLY critical system matches or top high-priority alerts
     criticals = [r for r in scanned_records if r["flag"]]
     general_alerts = [r for r in scanned_records if not r["flag"]][:8] 
     target_set = criticals + general_alerts
@@ -243,13 +279,11 @@ if st.button("🔄 Sync & Poll Threat Channels"):
     if not discovered_links:
         st.error("Could not fetch index pages. Verify active connection status.")
     else:
-        # ✅ FIX 1: Display ALL discovered links (no hard cutoff limit)
         st.success(f"Found {len(discovered_links)} live threat entries! Deep scanning records now...")
         
         scanned_results = []
         progress_bar = st.progress(0)
         
-        # Scrape all records securely using Python core memory maps
         for i, (src, head, url) in enumerate(discovered_links):
             status_box.info(f"Deep Scanning ({i+1}/{len(discovered_links)}): {head[:50]}...")
             record = scan_and_classify_article(src, head, url, environment_cves)
@@ -258,7 +292,6 @@ if st.button("🔄 Sync & Poll Threat Channels"):
             
         status_box.success(f"Successfully processed all {len(scanned_results)} threats!")
         
-        # Display the live table with all rows
         st.subheader(f"📊 Live Threat Monitoring Table ({len(scanned_results)} Rows)")
         ui_df = pd.DataFrame([
             {
@@ -276,7 +309,6 @@ if st.button("🔄 Sync & Poll Threat Channels"):
             subset=["Action Required"]
         ), use_container_width=True)
         
-        # ✅ FIX 2: AI Summarizer receives data safely packaged to avoid the daily 429 quota block
         with st.spinner("Synthesizing executive briefing report..."):
             try:
                 ai_briefing = asyncio.run(generate_ai_assessment(scanned_results))
