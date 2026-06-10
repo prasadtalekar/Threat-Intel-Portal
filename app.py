@@ -194,14 +194,15 @@ async def generate_ai_assessment(scanned_records):
         return await response.text()
 
 # ==========================================
-# KQL BUILDER HELPER
+# KQL GENERATOR
 # ==========================================
 def build_kql_query(cves_list):
-    # Formats Python list items into a KQL-friendly string array structure: ["CVE-1", "CVE-2"]
+    if not cves_list:
+        return "None"
     cve_strings = [f'"{cve}"' for cve in cves_list]
     cves_joined = ", ".join(cve_strings)
     
-    query = (
+    return (
         f'let CVEs = dynamic([{cves_joined}]);\n'
         'DeviceTvmSoftwareVulnerabilities\n'
         '| where CveId in (CVEs)\n'
@@ -216,7 +217,6 @@ def build_kql_query(cves_list):
         '    CveId\n'
         '| order by DeviceName desc'
     )
-    return query
 
 # ==========================================
 # UI RUNTIME INTERACTION BUTTON
@@ -245,31 +245,46 @@ if st.button("🔄 Sync & Poll Threat Channels"):
         
         st.subheader(f"📊 Live Threat Monitoring Table ({len(scanned_results)} Rows)")
         
-        # Build dataset with specific "Detected CVEs" handling and the new KQL String column
+        # Keep core reporting fields clean and streamlined
         ui_df = pd.DataFrame([
             {
                 "Source": r["source"],
                 "Category": r["category"],
                 "Headline": r["headline"],
-                "Detected CVEs": ", ".join(r["cves"]) if r["cves"] else "None",
-                "Copy KQL Query": build_kql_query(r["cves"])
+                "Detected CVEs": ", ".join(r["cves"]) if r["cves"] else "None"
             } for r in scanned_results
         ])
         
-        # Render via data_editor to leverage native cell clipboard copying
-        st.data_editor(
-            ui_df, 
-            use_container_width=True,
-            disabled=True, # Prevents editing, keeps it as a clean viewer
-            column_config={
-                "Copy KQL Query": st.column_config.TextColumn(
-                    "Copy KQL Query",
-                    help="Hover over this cell and click the copy icon to copy your KQL hunting script.",
-                    width="medium"
-                )
-            }
+        st.dataframe(ui_df, use_container_width=True)
+        
+        # ==========================================
+        # INTERACTIVE KQL UTILITY CENTER
+        # ==========================================
+        st.markdown("---")
+        st.subheader("🛠️ SIEM Advanced Hunting Query Generator")
+        
+        # Select box derived safely from active table entries
+        selected_headline = st.selectbox(
+            "Select a tracked headline to construct its target KQL Hunting query:",
+            options=[r["headline"] for r in scanned_results]
         )
         
+        # Find matching tracked object
+        matched_record = next((item for item in scanned_results if item["headline"] == selected_headline), None)
+        
+        if matched_record:
+            kql_output = build_kql_query(matched_record["cves"])
+            
+            if kql_output == "None":
+                st.info("ℹ️ Copy KQL Query: None (No CVE indicators parsed inside this threat vector.)")
+            else:
+                # Displays clean copy button alongside high-visibility syntax block
+                st.caption("📋 Click the copy button in the top-right corner of the block below:")
+                st.code(kql_output, language="kql")
+        
+        # ==========================================
+        # EXECUTIVE INTEL LAYER
+        # ==========================================
         with st.spinner("Synthesizing executive briefing report..."):
             try:
                 ai_briefing = asyncio.run(generate_ai_assessment(scanned_results))
