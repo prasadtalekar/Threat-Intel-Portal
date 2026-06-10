@@ -194,6 +194,31 @@ async def generate_ai_assessment(scanned_records):
         return await response.text()
 
 # ==========================================
+# KQL BUILDER HELPER
+# ==========================================
+def build_kql_query(cves_list):
+    # Formats Python list items into a KQL-friendly string array structure: ["CVE-1", "CVE-2"]
+    cve_strings = [f'"{cve}"' for cve in cves_list]
+    cves_joined = ", ".join(cve_strings)
+    
+    query = (
+        f'let CVEs = dynamic([{cves_joined}]);\n'
+        'DeviceTvmSoftwareVulnerabilities\n'
+        '| where CveId in (CVEs)\n'
+        '| project\n'
+        '    DeviceName,\n'
+        '    DeviceId,\n'
+        '    OSPlatform,\n'
+        '    SoftwareName,\n'
+        '    SoftwareVendor,\n'
+        '    SoftwareVersion,\n'
+        '    VulnerabilitySeverityLevel,\n'
+        '    CveId\n'
+        '| order by DeviceName desc'
+    )
+    return query
+
+# ==========================================
 # UI RUNTIME INTERACTION BUTTON
 # ==========================================
 if st.button("🔄 Sync & Poll Threat Channels"):
@@ -219,16 +244,31 @@ if st.button("🔄 Sync & Poll Threat Channels"):
         status_box.success(f"Successfully processed all {len(scanned_results)} threats!")
         
         st.subheader(f"📊 Live Threat Monitoring Table ({len(scanned_results)} Rows)")
+        
+        # Build dataset with specific "Detected CVEs" handling and the new KQL String column
         ui_df = pd.DataFrame([
             {
                 "Source": r["source"],
                 "Category": r["category"],
                 "Headline": r["headline"],
-                "Detected CVEs": ", ".join(r["cves"]) if r["cves"] else "None"
+                "Detected CVEs": ", ".join(r["cves"]) if r["cves"] else "None",
+                "Copy KQL Query": build_kql_query(r["cves"])
             } for r in scanned_results
         ])
         
-        st.dataframe(ui_df, use_container_width=True)
+        # Render via data_editor to leverage native cell clipboard copying
+        st.data_editor(
+            ui_df, 
+            use_container_width=True,
+            disabled=True, # Prevents editing, keeps it as a clean viewer
+            column_config={
+                "Copy KQL Query": st.column_config.TextColumn(
+                    "Copy KQL Query",
+                    help="Hover over this cell and click the copy icon to copy your KQL hunting script.",
+                    width="medium"
+                )
+            }
+        )
         
         with st.spinner("Synthesizing executive briefing report..."):
             try:
