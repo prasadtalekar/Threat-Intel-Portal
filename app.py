@@ -177,12 +177,11 @@ async def generate_ai_assessment(scanned_records):
 
     config = LocalAgentConfig(
         system_instructions=(
-            "You are a Senior Cyber Threat Intel Analyst at AkzoNobel. Process the security logs. "
             "Provide a concise, high-impact executive brief outlining patching action items."
         )
     )
     
-    ai_prompt = "Generate an AkzoNobel Corporate Threat Briefing for this data stream:\n\n"
+    ai_prompt = "Generate Corporate Threat Briefing for this data stream:\n\n"
     for r in target_set:
         ai_prompt += (
             f"[{r['source']}] ({r['category']})\n"
