@@ -194,41 +194,31 @@ async def generate_ai_assessment(scanned_records):
         return await response.text()
 
 # ==========================================
-# HTML EMBEDDABLE DROPDOWN & KQL GENERATOR
+# KQL BUILDER HELPER
 # ==========================================
-def build_html_kql_cell(cves_list, index_id):
+def build_kql_query(cves_list):
     if not cves_list:
         return "None"
         
     cve_strings = [f'"{cve}"' for cve in cves_list]
     cves_joined = ", ".join(cve_strings)
     
-    kql_query = (
-        f'let CVEs = dynamic([{cves_joined}]);\\n'
-        'DeviceTvmSoftwareVulnerabilities\\n'
-        '| where CveId in (CVEs)\\n'
-        '| project\\n'
-        '    DeviceName,\\n'
-        '    DeviceId,\\n'
-        '    OSPlatform,\\n'
-        '    SoftwareName,\\n'
-        '    SoftwareVendor,\\n'
-        '    SoftwareVersion,\\n'
-        '    VulnerabilitySeverityLevel,\\n'
-        '    CveId\\n'
+    query = (
+        f'let CVEs = dynamic([{cves_joined}]);\n'
+        'DeviceTvmSoftwareVulnerabilities\n'
+        '| where CveId in (CVEs)\n'
+        '| project\n'
+        '    DeviceName,\n'
+        '    DeviceId,\n'
+        '    OSPlatform,\n'
+        '    SoftwareName,\n'
+        '    SoftwareVendor,\n'
+        '    SoftwareVersion,\n'
+        '    VulnerabilitySeverityLevel,\n'
+        '    CveId\n'
         '| order by DeviceName desc'
     )
-
-    # Returns an HTML dropdown (details tag) featuring an organized code layout block
-    html_snippet = f"""
-    <details style="border: 1px solid #ddd; padding: 4px 8px; border-radius: 4px; background: #fafafa; font-family: sans-serif; font-size:13px;">
-        <summary style="cursor: pointer; font-weight: bold; color: #1f77b4; outline: none;">▼ Click to View / Copy KQL</summary>
-        <div style="margin-top: 6px; position: relative;">
-            <textarea id="kql_text_{index_id}" style="width: 100%; height: 90px; font-family: monospace; font-size: 11px; padding: 4px; border: 1px solid #ccc; background: #fff; box-sizing: border-radius:3px;" readonly>{kql_query.replace('\\n', '\n')}</textarea>
-        </div>
-    </details>
-    """
-    return html_snippet
+    return query
 
 # ==========================================
 # UI RUNTIME INTERACTION BUTTON
@@ -257,44 +247,19 @@ if st.button("🔄 Sync & Poll Threat Channels"):
         
         st.subheader(f"📊 Live Threat Monitoring Table ({len(scanned_results)} Rows)")
         
-        # Build strict HTML matrix to handle nested dropdown controls gracefully
-        html_rows = ""
-        for i, r in enumerate(scanned_results):
-            cve_text = ", ".join(r["cves"]) if r["cves"] else "None"
-            kql_dropdown_cell = build_html_kql_cell(r["cves"], i)
-            
-            html_rows += f"""
-            <tr>
-                <td style="padding: 10px; border-bottom: 1px solid #eee;">{r['source']}</td>
-                <td style="padding: 10px; border-bottom: 1px solid #eee;">{r['category']}</td>
-                <td style="padding: 10px; border-bottom: 1px solid #eee;"><a href="{r['url']}" target="_blank">{r['headline']}</a></td>
-                <td style="padding: 10px; border-bottom: 1px solid #eee; font-weight: bold;">{cve_text}</td>
-                <td style="padding: 10px; border-bottom: 1px solid #eee; width: 280px;">{kql_dropdown_cell}</td>
-            </tr>
-            """
+        # Pure Streamlit DataFrame compilation mapping
+        ui_df = pd.DataFrame([
+            {
+                "Source": r["source"],
+                "Category": r["category"],
+                "Headline": r["headline"],
+                "Detected CVEs": ", ".join(r["cves"]) if r["cves"] else "None",
+                "Copy KQL Query": build_kql_query(r["cves"])
+            } for r in scanned_results
+        ])
         
-        # Compile UI table layout via responsive native markup wrapper
-        grand_table_html = f"""
-        <div style="overflow-x: auto; font-family: Arial, sans-serif; margin-bottom: 30px;">
-            <table style="width: 100%; border-collapse: collapse; text-align: left; background: white; border-radius: 6px; box-shadow: 0 1px 3px rgba(0,0,0,0.1);">
-                <thead>
-                    <tr style="background-color: #f8f9fa; border-bottom: 2px solid #ddd; color: #333; font-size:14px;">
-                        <th style="padding: 12px 10px;">Source</th>
-                        <th style="padding: 12px 10px;">Category</th>
-                        <th style="padding: 12px 10px;">Headline</th>
-                        <th style="padding: 12px 10px;">Detected CVEs</th>
-                        <th style="padding: 12px 10px;">Copy KQL Query</th>
-                    </tr>
-                </thead>
-                <tbody style="font-size: 13.5px; color: #444;">
-                    {html_rows}
-                </tbody>
-            </table>
-        </div>
-        """
-        
-        # Output clean rendered table matrix directly inside UI column track
-        st.markdown(grand_table_html, unsafe_allow_html=True)
+        # Render clean native dashboard view matrix
+        st.dataframe(ui_df, use_container_width=True)
         
         with st.spinner("Synthesizing executive briefing report..."):
             try:
