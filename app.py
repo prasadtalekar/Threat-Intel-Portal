@@ -14,7 +14,7 @@ from google.antigravity import Agent, LocalAgentConfig
 # Suppress SSL warnings
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-st.set_page_config(layout="wide", page_title="AkzoNobel Threat Portal")
+st.set_page_config(layout="wide", page_title="Threat Portal")
 st.title("🌐 Cyber-Threat Intelligence Feed")
 st.subheader("Watch Engine")
 
