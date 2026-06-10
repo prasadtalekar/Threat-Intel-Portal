@@ -19,7 +19,7 @@ st.title("🌐 Cyber-Threat Intelligence Feed")
 st.subheader("Watch Engine")
 
 # Professional Developer Byline
-st.caption("Developed by Prasad Talekar | Security Operations")
+st.caption("Security Operations")
 st.markdown("---")
 
 HEADERS = {
