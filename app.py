@@ -194,29 +194,41 @@ async def generate_ai_assessment(scanned_records):
         return await response.text()
 
 # ==========================================
-# KQL GENERATOR
+# HTML EMBEDDABLE DROPDOWN & KQL GENERATOR
 # ==========================================
-def build_kql_query(cves_list):
+def build_html_kql_cell(cves_list, index_id):
     if not cves_list:
         return "None"
+        
     cve_strings = [f'"{cve}"' for cve in cves_list]
     cves_joined = ", ".join(cve_strings)
     
-    return (
-        f'let CVEs = dynamic([{cves_joined}]);\n'
-        'DeviceTvmSoftwareVulnerabilities\n'
-        '| where CveId in (CVEs)\n'
-        '| project\n'
-        '    DeviceName,\n'
-        '    DeviceId,\n'
-        '    OSPlatform,\n'
-        '    SoftwareName,\n'
-        '    SoftwareVendor,\n'
-        '    SoftwareVersion,\n'
-        '    VulnerabilitySeverityLevel,\n'
-        '    CveId\n'
+    kql_query = (
+        f'let CVEs = dynamic([{cves_joined}]);\\n'
+        'DeviceTvmSoftwareVulnerabilities\\n'
+        '| where CveId in (CVEs)\\n'
+        '| project\\n'
+        '    DeviceName,\\n'
+        '    DeviceId,\\n'
+        '    OSPlatform,\\n'
+        '    SoftwareName,\\n'
+        '    SoftwareVendor,\\n'
+        '    SoftwareVersion,\\n'
+        '    VulnerabilitySeverityLevel,\\n'
+        '    CveId\\n'
         '| order by DeviceName desc'
     )
+
+    # Returns an HTML dropdown (details tag) featuring an organized code layout block
+    html_snippet = f"""
+    <details style="border: 1px solid #ddd; padding: 4px 8px; border-radius: 4px; background: #fafafa; font-family: sans-serif; font-size:13px;">
+        <summary style="cursor: pointer; font-weight: bold; color: #1f77b4; outline: none;">▼ Click to View / Copy KQL</summary>
+        <div style="margin-top: 6px; position: relative;">
+            <textarea id="kql_text_{index_id}" style="width: 100%; height: 90px; font-family: monospace; font-size: 11px; padding: 4px; border: 1px solid #ccc; background: #fff; box-sizing: border-radius:3px;" readonly>{kql_query.replace('\\n', '\n')}</textarea>
+        </div>
+    </details>
+    """
+    return html_snippet
 
 # ==========================================
 # UI RUNTIME INTERACTION BUTTON
@@ -245,46 +257,45 @@ if st.button("🔄 Sync & Poll Threat Channels"):
         
         st.subheader(f"📊 Live Threat Monitoring Table ({len(scanned_results)} Rows)")
         
-        # Keep core reporting fields clean and streamlined
-        ui_df = pd.DataFrame([
-            {
-                "Source": r["source"],
-                "Category": r["category"],
-                "Headline": r["headline"],
-                "Detected CVEs": ", ".join(r["cves"]) if r["cves"] else "None"
-            } for r in scanned_results
-        ])
-        
-        st.dataframe(ui_df, use_container_width=True)
-        
-        # ==========================================
-        # INTERACTIVE KQL UTILITY CENTER
-        # ==========================================
-        st.markdown("---")
-        st.subheader("🛠️ SIEM Advanced Hunting Query Generator")
-        
-        # Select box derived safely from active table entries
-        selected_headline = st.selectbox(
-            "Select a tracked headline to construct its target KQL Hunting query:",
-            options=[r["headline"] for r in scanned_results]
-        )
-        
-        # Find matching tracked object
-        matched_record = next((item for item in scanned_results if item["headline"] == selected_headline), None)
-        
-        if matched_record:
-            kql_output = build_kql_query(matched_record["cves"])
+        # Build strict HTML matrix to handle nested dropdown controls gracefully
+        html_rows = ""
+        for i, r in enumerate(scanned_results):
+            cve_text = ", ".join(r["cves"]) if r["cves"] else "None"
+            kql_dropdown_cell = build_html_kql_cell(r["cves"], i)
             
-            if kql_output == "None":
-                st.info("ℹ️ Copy KQL Query: None (No CVE indicators parsed inside this threat vector.)")
-            else:
-                # Displays clean copy button alongside high-visibility syntax block
-                st.caption("📋 Click the copy button in the top-right corner of the block below:")
-                st.code(kql_output, language="kql")
+            html_rows += f"""
+            <tr>
+                <td style="padding: 10px; border-bottom: 1px solid #eee;">{r['source']}</td>
+                <td style="padding: 10px; border-bottom: 1px solid #eee;">{r['category']}</td>
+                <td style="padding: 10px; border-bottom: 1px solid #eee;"><a href="{r['url']}" target="_blank">{r['headline']}</a></td>
+                <td style="padding: 10px; border-bottom: 1px solid #eee; font-weight: bold;">{cve_text}</td>
+                <td style="padding: 10px; border-bottom: 1px solid #eee; width: 280px;">{kql_dropdown_cell}</td>
+            </tr>
+            """
         
-        # ==========================================
-        # EXECUTIVE INTEL LAYER
-        # ==========================================
+        # Compile UI table layout via responsive native markup wrapper
+        grand_table_html = f"""
+        <div style="overflow-x: auto; font-family: Arial, sans-serif; margin-bottom: 30px;">
+            <table style="width: 100%; border-collapse: collapse; text-align: left; background: white; border-radius: 6px; box-shadow: 0 1px 3px rgba(0,0,0,0.1);">
+                <thead>
+                    <tr style="background-color: #f8f9fa; border-bottom: 2px solid #ddd; color: #333; font-size:14px;">
+                        <th style="padding: 12px 10px;">Source</th>
+                        <th style="padding: 12px 10px;">Category</th>
+                        <th style="padding: 12px 10px;">Headline</th>
+                        <th style="padding: 12px 10px;">Detected CVEs</th>
+                        <th style="padding: 12px 10px;">Copy KQL Query</th>
+                    </tr>
+                </thead>
+                <tbody style="font-size: 13.5px; color: #444;">
+                    {html_rows}
+                </tbody>
+            </table>
+        </div>
+        """
+        
+        # Output clean rendered table matrix directly inside UI column track
+        st.markdown(grand_table_html, unsafe_allow_html=True)
+        
         with st.spinner("Synthesizing executive briefing report..."):
             try:
                 ai_briefing = asyncio.run(generate_ai_assessment(scanned_results))
