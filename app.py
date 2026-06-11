@@ -17,9 +17,6 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 st.set_page_config(layout="wide", page_title="Threat Portal")
 st.title("🌐 Cyber-Threat Intelligence Feed")
 st.subheader("Watch Engine")
-
-# Professional Developer Byline
-st.caption("Security Operations")
 st.markdown("---")
 
 HEADERS = {
