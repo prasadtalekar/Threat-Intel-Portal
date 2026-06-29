@@ -29,22 +29,30 @@ HEADERS = {
 def execute_pipeline_harvest():
     master_links_queue = []
     seen_urls = set()
-    
-    # ✅ FIXED BleepingComputer (RSS-based, stable)
+
+    # ✅ FIXED BleepingComputer (NO XML dependency)
     try:
         rss_url = "https://www.bleepingcomputer.com/feed/"
         res = requests.get(rss_url, headers=HEADERS, timeout=10)
-        soup = BeautifulSoup(res.content, "xml")
-
+    
+        # ✅ Use html.parser instead of xml
+        soup = BeautifulSoup(res.content, "html.parser")
+    
         for item in soup.find_all("item"):
-            headline = item.title.text.strip()
-            link = item.link.text.strip().split("?")[0]
-
+            title_tag = item.find("title")
+            link_tag = item.find("link")
+    
+            if not title_tag or not link_tag:
+                continue
+    
+            headline = title_tag.text.strip()
+            link = link_tag.text.strip().split("?")[0]
+    
             if "/news/security/" in link:
                 if link not in seen_urls:
                     seen_urls.add(link)
                     master_links_queue.append(("BleepingComputer", headline, link))
-
+    
     except Exception as e:
         st.warning(f"BleepingComputer ingestion failed: {e}")
 
