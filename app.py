@@ -44,7 +44,8 @@ def execute_pipeline_harvest():
                 if full_url not in seen_urls and full_url != "https://www.bleepingcomputer.com/news/security":
                     seen_urls.add(full_url)
                     headline = a_tag.get_text(strip=True) or full_url.split("/")[-1].replace("-", " ").capitalize()
-                    master_links_queue.append(("BleepingComputer", headline, full_url))    except: pass
+                    master_links_queue.append(("BleepingComputer", headline, full_url))    
+    except: pass
 
     # 2. CISA
     try:
