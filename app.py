@@ -36,15 +36,13 @@ def execute_pipeline_harvest():
         res = requests.get("https://www.bleepingcomputer.com/news/security/", headers=HEADERS, verify=False, timeout=10)
         soup = BeautifulSoup(res.text, "html.parser")
         search_area = soup.find(id="bc_latest_news") or soup.find(class_="bc_latest_news") or soup
-        for a_tag in soup.find_all("a", href=True):
-            href = a_tag["href"]
-            full_url = urljoin("https://www.bleepingcomputer.com", href)
-            full_url = full_url.split("?")[0].split("#")[0].rstrip("/")
-            if "/news/security/" in full_url:
-                if full_url not in seen_urls and full_url != "https://www.bleepingcomputer.com/news/security":
+        for a_tag in search_area.find_all("a", href=True):
+            full_url = urljoin("https://www.bleepingcomputer.com", a_tag["href"]).split("?")[0].split("#")[0]
+            if "/news/security/" in full_url and full_url.rstrip("/") != "https://www.bleepingcomputer.com/news/security/" and "/page/" not in full_url:
+                if full_url not in seen_urls:
                     seen_urls.add(full_url)
-                    headline = a_tag.get_text(strip=True) or full_url.split("/")[-1].replace("-", " ").capitalize()
-                    master_links_queue.append(("BleepingComputer", headline, full_url))    
+                    headline = a_tag.text.strip() or full_url.rstrip("/").split("/")[-1].replace("-", " ").capitalize()
+                    master_links_queue.append(("BleepingComputer", headline, full_url))
     except: pass
 
     # 2. CISA
@@ -267,4 +265,4 @@ if st.button("🔄 Sync & Poll Threat Channels"):
                 st.subheader("📋 Executive Threat Analysis Briefing")
                 st.markdown(ai_briefing)
             except Exception as e:
-                st.warning(f"AI operational warning: {e}. All data table fields were compiled successfully above.")"
+                st.warning(f"AI operational warning: {e}. All data table fields were compiled successfully above.")
