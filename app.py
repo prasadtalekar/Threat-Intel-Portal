@@ -1,1221 +1,400 @@
-import asyncio
-import os
-import re
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from urllib.parse import urljoin, urlparse, urlunparse
+"""Streamlit entry point for the Threat Intelligence Command Center."""
 
-import feedparser
-import pandas as pd
-import requests
+import json
+import time
+from collections import defaultdict
+
 import streamlit as st
-from bs4 import BeautifulSoup
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
 
-try:
-    from google.antigravity import Agent, LocalAgentConfig
-    HAS_AI = True
-except ImportError:
-    HAS_AI = False
-
-
-# ============================================================
-# STREAMLIT CONFIG
-# ============================================================
+from dashboard import charts, filters, table
+from database import Store
+from intel_agent import (
+    FIELDS,
+    LEVELS,
+    assess,
+    assets,
+    detect,
+    inventory,
+    queries,
+    read_upload,
+)
+from reports import briefing, csv, gemini, pdf, workbook
+from sources import FEEDS, lookup, now, sync
 
 st.set_page_config(
-    page_title="Threat Portal",
-    layout="wide"
+    page_title="Threat Intelligence Command Center",
+    layout="wide",
+    page_icon=":material/shield:",
 )
-
-st.title("🌐 Cyber-Threat Intelligence Feed")
-st.subheader("Watch Engine")
-
-
-# ============================================================
-# GLOBAL CONFIG
-# ============================================================
-
-CVE_RE = re.compile(
-    r"\bCVE-\d{4}-\d{4,}\b",
-    re.IGNORECASE
+st.markdown(
+    """<style>
+.block-container{padding-top:3rem;max-width:1600px}
+h1{font-size:clamp(1.4rem,2.6vw,2.5rem)!important;letter-spacing:-.04em}
+[data-testid=stMetric]{background:linear-gradient(120deg,#152941,#101d30);padding:14px;border-radius:10px;border:1px solid #28425b;border-top:2px solid #32c6de;color:#e5f3ff}
+[data-testid=stMetricLabel]{color:#aed0ea}
+[data-testid=stSidebar] h3{color:#34ccdc}
+</style>""",
+    unsafe_allow_html=True,
 )
-
-MAX_PER_SOURCE = 20
-MAX_WORKERS = 8
-
-HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/153.0.0.0 Safari/537.36"
-    ),
-    "Accept": (
-        "text/html,application/xhtml+xml,"
-        "application/xml;q=0.9,*/*;q=0.8"
-    ),
-    "Accept-Language": "en-US,en;q=0.9",
-    "Cache-Control": "no-cache",
-}
-
-
-# ============================================================
-# HTTP SESSION
-# ============================================================
-
-def make_session():
-
-    retry = Retry(
-        total=3,
-        backoff_factor=0.6,
-        status_forcelist=[
-            429,
-            500,
-            502,
-            503,
-            504
-        ],
-        allowed_methods=frozenset(["GET"]),
-        respect_retry_after_header=True,
-    )
-
-    session = requests.Session()
-    session.headers.update(HEADERS)
-
-    adapter = HTTPAdapter(
-        max_retries=retry,
-        pool_connections=20,
-        pool_maxsize=20
-    )
-
-    session.mount("https://", adapter)
-
-    return session
-
-
-SESSION = make_session()
-
-
-def get_url(
-    url,
-    timeout=(5, 15)
-):
-
-    response = SESSION.get(
-        url,
-        timeout=timeout,
-        allow_redirects=True
-    )
-
-    # Critical improvement:
-    # 403 / 429 / 500 etc. become visible errors.
-    response.raise_for_status()
-
-    return response
-
-
-# ============================================================
-# URL HELPERS
-# ============================================================
-
-def clean_url(url):
-
-    parsed = urlparse(url.strip())
-
-    return urlunparse(
-        (
-            parsed.scheme,
-            parsed.netloc.lower(),
-            parsed.path,
-            "",
-            "",
-            ""
-        )
-    )
-
-
-def add_result(
-    result_list,
-    seen_urls,
-    source,
-    headline,
-    url
-):
-
-    url = clean_url(url)
-
-    if not url:
-        return
-
-    if url in seen_urls:
-        return
-
-    headline = re.sub(
-        r"\s+",
-        " ",
-        headline or ""
-    ).strip()
-
-    if not headline:
-
-        headline = (
-            url
-            .rstrip("/")
-            .split("/")[-1]
-            .replace("-", " ")
-            .title()
-        )
-
-    seen_urls.add(url)
-
-    result_list.append(
-        (
-            source,
-            headline,
-            url
-        )
-    )
-
-
-# ============================================================
-# RSS HELPER
-# ============================================================
-
-def get_rss_entries(
-    rss_url
-):
-
-    response = get_url(rss_url)
-
-    feed = feedparser.parse(
-        response.content
-    )
-
-    entries = []
-
-    for entry in feed.entries:
-
-        title = entry.get(
-            "title",
-            ""
-        )
-
-        link = entry.get(
-            "link",
-            ""
-        )
-
-        if title and link:
-
-            entries.append(
-                (
-                    title,
-                    link
-                )
+pages = [
+    "Executive Dashboard",
+    "Live Threat Intelligence",
+    "Vulnerability Intelligence",
+    "Environment Exposure",
+    "CISA KEV Intelligence",
+    "AI Executive Briefing",
+    "Threat Trends & Analytics",
+    "Microsoft Defender KQL Generator",
+    "Reports & Downloads",
+    "Source Health",
+    "Settings",
+]
+db = Store()
+s = st.session_state
+s.setdefault("options", [10, 1, 3, 90, 0, 1, 7, 30, 90])
+s.setdefault("records", [])
+s.setdefault("generation", 0)
+limit, depth, budget, retention, auto, *targets = s.options
+with st.sidebar:
+    st.subheader(":material/shield:  WATCH ENGINE   /   2.0")
+    page = pages.index(st.radio("Workspace", pages, label_visibility="collapsed"))
+    manual = st.button(":material/sync: Synchronize", type="primary", width="stretch")
+if page == 10:
+    st.header("Settings")
+    with st.form("settings"):
+        new = [
+            st.number_input(k, minimum, maximum, v)
+            for k, minimum, maximum, v in zip(
+                [
+                    "Articles per source",
+                    "Article bodies per source",
+                    "NVD lookups per sync",
+                    "Retention in days",
+                    "Active refresh minutes (0 disables)",
+                ]
+                + [l + " target days" for l in LEVELS],
+                [1, 0, 1, 1, 0, 0, 0, 0, 0],
+                [50, 10, 20, 730, 1440, 365, 365, 365, 365],
+                s.options,
             )
-
-    return entries
-
-
-# ============================================================
-# BLEEDINGCOMPUTER
-# ============================================================
-
-def harvest_bleepingcomputer():
-
-    results = []
-    seen_urls = set()
-    errors = []
-
-    # --------------------------------------------------------
-    # METHOD 1:
-    # BleepingComputer official site-wide RSS
-    # --------------------------------------------------------
-
-    rss_url = (
-        "https://www.bleepingcomputer.com/feed/"
+        ]
+        if st.form_submit_button("Save session settings"):
+            s.options = new
+            st.rerun()
+    if st.button("Clear shared request and AI caches"):
+        db.clear()
+        st.success("History preserved.")
+    st.info(
+        "Organizational risk points • CVSS × 3, EPSS × 15, KEV 15 plus confirmed exploitation 10, inventory match 15, business criticality up to 10, named assets up to 5. Missing signals add zero. See README for overrides."
     )
-
-    try:
-
-        entries = get_rss_entries(
-            rss_url
-        )
-
-        for headline, link in entries:
-
-            # Site-wide feed contains more than security.
-            # Keep cybersecurity/security category articles.
-            if "/news/security/" not in link:
-                continue
-
-            add_result(
-                results,
-                seen_urls,
-                "BleepingComputer",
-                headline,
-                link
-            )
-
-            if len(results) >= MAX_PER_SOURCE:
-                break
-
-        if results:
-
-            return (
-                results,
-                f"OK via RSS - {len(results)} articles"
-            )
-
-        errors.append(
-            "RSS worked but returned no /news/security/ items"
-        )
-
-    except Exception as exc:
-
-        errors.append(
-            "RSS failed: "
-            f"{type(exc).__name__}: {exc}"
-        )
-
-    # --------------------------------------------------------
-    # METHOD 2:
-    # Security page HTML fallback
-    # --------------------------------------------------------
-
-    security_url = (
-        "https://www.bleepingcomputer.com/news/security/"
+if page == 3:
+    st.header("Private assessment")
+    st.download_button("Download CSV template", ",".join(FIELDS) + "\n", "template.csv")
+    if st.button("Clear uploaded data"):
+        s.records = []
+        s.generation += 1
+        s.pop("fRemediation Status", None)
+        st.rerun()
+    file = st.file_uploader(
+        "Upload assessment • session only",
+        type=["csv", "xlsx", "xls"],
+        key="upload" + str(s.generation),
     )
-
-    try:
-
-        response = get_url(
-            security_url
-        )
-
-        soup = BeautifulSoup(
-            response.text,
-            "html.parser"
-        )
-
-        # IMPORTANT:
-        # Do not rely on old bc_latest_news
-        # ID or CSS class.
-        #
-        # Search all anchors and validate URLs.
-
-        for anchor in soup.find_all(
-            "a",
-            href=True
-        ):
-
-            full_url = clean_url(
-                urljoin(
-                    security_url,
-                    anchor["href"]
-                )
+    if file:
+        try:
+            frame = read_upload(file.name, file.getvalue())
+        except Exception:
+            st.error(
+                "Cannot read file. Check encoding, file format and dimensions. Previous applied records remain active."
             )
-
-            parsed = urlparse(
-                full_url
-            )
-
-            # Only allow BleepingComputer
-            if parsed.hostname not in {
-                "bleepingcomputer.com",
-                "www.bleepingcomputer.com"
-            }:
-                continue
-
-            # Must be security article
-            if "/news/security/" not in parsed.path:
-                continue
-
-            # Ignore category root
-            if (
-                parsed.path.rstrip("/")
-                == "/news/security"
-            ):
-                continue
-
-            # Ignore pagination
-            if "/page/" in parsed.path:
-                continue
-
-            headline = " ".join(
-                anchor.stripped_strings
-            )
-
-            add_result(
-                results,
-                seen_urls,
-                "BleepingComputer",
-                headline,
-                full_url
-            )
-
-            if len(results) >= MAX_PER_SOURCE:
-                break
-
-        if results:
-
-            return (
-                results,
-                "OK via HTML fallback - "
-                f"{len(results)} articles"
-            )
-
-        errors.append(
-            "HTML page loaded but no "
-            "security article links were found"
-        )
-
-    except Exception as exc:
-
-        errors.append(
-            "HTML fallback failed: "
-            f"{type(exc).__name__}: {exc}"
-        )
-
-    return (
-        [],
-        " | ".join(errors)
-    )
-
-
-# ============================================================
-# CISA
-# ============================================================
-
-def harvest_cisa():
-
-    results = []
-    seen_urls = set()
-
-    rss_url = (
-        "https://www.cisa.gov/"
-        "cybersecurity-advisories/all.xml"
-    )
-
-    try:
-
-        entries = get_rss_entries(
-            rss_url
-        )
-
-        for headline, link in entries[
-            :MAX_PER_SOURCE
-        ]:
-
-            add_result(
-                results,
-                seen_urls,
-                "CISA Advisories",
-                headline,
-                link
-            )
-
-        return (
-            results,
-            f"OK - {len(results)} advisories"
-        )
-
-    except Exception as exc:
-
-        return (
-            [],
-            "FAILED: "
-            f"{type(exc).__name__}: {exc}"
-        )
-
-
-# ============================================================
-# CITRIX
-# ============================================================
-
-def harvest_citrix():
-
-    results = []
-    seen_urls = set()
-
-    rss_url = (
-        "https://support.citrix.com/"
-        "feed/products/all/securitybulletins.rss"
-    )
-
-    try:
-
-        entries = get_rss_entries(
-            rss_url
-        )
-
-        for headline, link in entries[
-            :MAX_PER_SOURCE
-        ]:
-
-            add_result(
-                results,
-                seen_urls,
-                "Citrix Support",
-                headline,
-                link
-            )
-
-        return (
-            results,
-            f"OK - {len(results)} bulletins"
-        )
-
-    except Exception as exc:
-
-        return (
-            [],
-            "FAILED: "
-            f"{type(exc).__name__}: {exc}"
-        )
-
-
-# ============================================================
-# THE HACKER NEWS
-# ============================================================
-
-def harvest_hackernews():
-
-    results = []
-    seen_urls = set()
-
-    base_url = (
-        "https://thehackernews.com/"
-    )
-
-    try:
-
-        response = get_url(
-            base_url
-        )
-
-        soup = BeautifulSoup(
-            response.text,
-            "html.parser"
-        )
-
-        anchors = soup.select(
-            "a.story-link[href]"
-        )
-
-        if not anchors:
-
-            anchors = soup.find_all(
-                "a",
-                href=True
-            )
-
-        for anchor in anchors:
-
-            link = clean_url(
-                urljoin(
-                    base_url,
-                    anchor.get(
-                        "href",
-                        ""
+        else:
+            st.dataframe(frame.head(), hide_index=True)
+            defaults = detect(frame.columns)
+            opts = [None, *frame.columns]
+            with st.expander("Review column mapping", expanded=True):
+                cols = st.columns(3)
+                mapping = {
+                    k: cols[i % 3].selectbox(
+                        k,
+                        opts,
+                        index=opts.index(defaults[k]),
+                        key=str(file.file_id) + k,
                     )
-                )
-            )
-
-            parsed = urlparse(
-                link
-            )
-
-            if parsed.hostname not in {
-                "thehackernews.com",
-                "www.thehackernews.com"
-            }:
-                continue
-
-            # Article URLs generally contain YYYY/MM
-            if not re.search(
-                r"/\d{4}/\d{2}/",
-                parsed.path
-            ):
-                continue
-
-            headline = " ".join(
-                anchor.stripped_strings
-            )
-
-            add_result(
-                results,
-                seen_urls,
-                "The Hacker News",
-                headline,
-                link
-            )
-
-            if len(results) >= MAX_PER_SOURCE:
-                break
-
-        return (
-            results,
-            f"OK - {len(results)} articles"
-        )
-
-    except Exception as exc:
-
-        return (
-            [],
-            "FAILED: "
-            f"{type(exc).__name__}: {exc}"
-        )
-
-
-# ============================================================
-# RAPID7
-# ============================================================
-
-def harvest_rapid7():
-
-    results = []
-    seen_urls = set()
-
-    base_url = (
-        "https://www.rapid7.com/"
-        "blog/tag/vulnerability-disclosure/"
+                    for i, k in enumerate(FIELDS)
+                }
+                if not mapping["CVE"]:
+                    st.warning("Select the required CVE column.")
+                if not (mapping["DeviceName"] or mapping["IP Address"]):
+                    st.warning("Asset counts unavailable without name or IP.")
+                if st.button("Apply assessment", disabled=not mapping["CVE"]):
+                    s.records = inventory(frame, mapping)
+                    if not s.records:
+                        st.warning("No valid CVEs. Inventory inactive.")
+    st.caption(
+        f"{len(s.records)} applied records. Clear uploaded data to remove the active assessment."
     )
-
-    try:
-
-        response = get_url(
-            base_url
-        )
-
-        soup = BeautifulSoup(
-            response.text,
-            "html.parser"
-        )
-
-        for anchor in soup.find_all(
-            "a",
-            href=True
-        ):
-
-            link = clean_url(
-                urljoin(
-                    base_url,
-                    anchor["href"]
-                )
-            )
-
-            parsed = urlparse(
-                link
-            )
-
-            if parsed.hostname not in {
-                "rapid7.com",
-                "www.rapid7.com"
-            }:
-                continue
-
-            if "/blog/post/" not in parsed.path:
-                continue
-
-            headline = " ".join(
-                anchor.stripped_strings
-            )
-
-            add_result(
-                results,
-                seen_urls,
-                "Rapid7 Blog",
-                headline,
-                link
-            )
-
-            if len(results) >= MAX_PER_SOURCE:
-                break
-
-        return (
-            results,
-            f"OK - {len(results)} articles"
-        )
-
-    except Exception as exc:
-
-        return (
-            [],
-            "FAILED: "
-            f"{type(exc).__name__}: {exc}"
-        )
-
-
-# ============================================================
-# CVEFEED
-# ============================================================
-
-def harvest_cvefeed():
-
-    results = []
-    seen_urls = set()
-
-    rss_url = (
-        "https://cvefeed.io/dashboard/rssfeeds"
-    )
-
-    try:
-
-        entries = get_rss_entries(
-            rss_url
-        )
-
-        for headline, link in entries[
-            :MAX_PER_SOURCE
-        ]:
-
-            add_result(
-                results,
-                seen_urls,
-                "CVEFeed.io",
-                headline,
-                link
-            )
-
-        return (
-            results,
-            f"OK - {len(results)} entries"
-        )
-
-    except Exception as exc:
-
-        return (
-            [],
-            "FAILED: "
-            f"{type(exc).__name__}: {exc}"
-        )
-
-
-# ============================================================
-# MASTER HARVEST
-# ============================================================
-
-def execute_pipeline_harvest():
-
-    source_functions = {
-        "BleepingComputer":
-            harvest_bleepingcomputer,
-
-        "CISA Advisories":
-            harvest_cisa,
-
-        "The Hacker News":
-            harvest_hackernews,
-
-        "Citrix Support":
-            harvest_citrix,
-
-        "Rapid7 Blog":
-            harvest_rapid7,
-
-        "CVEFeed.io":
-            harvest_cvefeed,
-    }
-
-    master_queue = []
-    global_seen = set()
-    source_health = {}
-
-    for source_name, function in (
-        source_functions.items()
-    ):
-
-        links, status = function()
-
-        source_health[
-            source_name
-        ] = status
-
-        for item in links:
-
-            url = item[2]
-
-            if url in global_seen:
-                continue
-
-            global_seen.add(
-                url
-            )
-
-            master_queue.append(
-                item
-            )
-
-    return (
-        master_queue,
-        source_health
-    )
-
-
-# ============================================================
-# CLASSIFICATION
-# ============================================================
-
-def classify_article(
-    source,
-    headline
-):
-
-    headline = headline.lower()
-
-    if source in {
-        "CISA Advisories",
-        "Citrix Support"
-    }:
-
-        return (
-            f"{source} Advisory"
-        )
-
-    if source == "CVEFeed.io":
-
-        return (
-            "Direct CVE Entry Alert"
-        )
-
-    if any(
-        word in headline
-        for word in [
-            "ransomware",
-            "malware",
-            "botnet",
-            "apt"
-        ]
-    ):
-
-        return "Malware"
-
-    if any(
-        word in headline
-        for word in [
-            "breach",
-            "leak",
-            "hack",
-            "stolen"
-        ]
-    ):
-
-        return "Data Breach"
-
-    if any(
-        word in headline
-        for word in [
-            "vulnerability",
-            "zero-day",
-            "exploit",
-            "patch",
-            "flaw",
-            "cve-"
-        ]
-    ):
-
-        return "Vulnerability"
-
-    return "General Threat"
-
-
-# ============================================================
-# ARTICLE CVE SCANNER
-# ============================================================
-
-def scan_article(
-    article
-):
-
-    source, headline, url = article
-
-    found_cves = set(
-        CVE_RE.findall(
-            f"{headline} {url}"
-        )
-    )
-
-    status = (
-        "Headline/URL scan only"
-    )
-
-    try:
-
-        response = get_url(
-            url,
-            timeout=(5, 12)
-        )
-
-        soup = BeautifulSoup(
-            response.text,
-            "html.parser"
-        )
-
-        # Remove content that can produce noise
-        for tag in soup(
-            [
-                "script",
-                "style",
-                "noscript",
-                "svg"
-            ]
-        ):
-
-            tag.decompose()
-
-        content = (
-            soup.find("article")
-            or soup.find("main")
-            or soup.find(
-                class_="articleBody"
-            )
-            or soup.find(
-                class_="article-content"
-            )
-            or soup
-        )
-
-        article_text = (
-            content.get_text(
-                " ",
-                strip=True
-            )
-        )
-
-        found_cves.update(
-            CVE_RE.findall(
-                article_text
-            )
-        )
-
-        status = (
-            "Article scanned"
-        )
-
-    except requests.RequestException as exc:
-
-        status = (
-            "Fetch failed: "
-            f"{type(exc).__name__}"
-        )
-
-    except Exception as exc:
-
-        status = (
-            "Parse failed: "
-            f"{type(exc).__name__}"
-        )
-
-    found_cves = sorted(
-        {
-            cve.upper()
-            for cve in found_cves
-        }
-    )
-
-    return {
-        "source":
-            source,
-
-        "category":
-            classify_article(
-                source,
-                headline
-            ),
-
-        "headline":
-            headline,
-
-        "url":
-            url,
-
-        "cves":
-            found_cves,
-
-        "scan_status":
-            status,
-    }
-
-
-# ============================================================
-# PARALLEL ARTICLE SCANNING
-# ============================================================
-
-def scan_all_articles(
-    articles
-):
-
-    results = []
-
-    with ThreadPoolExecutor(
-        max_workers=MAX_WORKERS
-    ) as executor:
-
-        futures = [
-            executor.submit(
-                scan_article,
-                article
-            )
-            for article in articles
-        ]
-
-        for future in as_completed(
-            futures
-        ):
-
-            try:
-
-                result = (
-                    future.result()
-                )
-
-                results.append(
-                    result
-                )
-
-            except Exception as exc:
-
-                print(
-                    "Worker failed:",
-                    exc
-                )
-
-    return sorted(
-        results,
-        key=lambda x: (
-            x["source"],
-            x["headline"].lower()
-        )
-    )
-
-
-# ============================================================
-# KQL GENERATOR
-# ============================================================
-
-def build_kql_query(
-    cves
-):
-
-    cves = sorted(
-        set(cves)
-    )
-
-    if not cves:
-        return ""
-
-    cve_values = ", ".join(
-        f'"{cve}"'
-        for cve in cves
-    )
-
-    return f"""
-let TargetCVEs = dynamic([{cve_values}]);
-
-DeviceTvmSoftwareVulnerabilities
-| where set_has_element(TargetCVEs, CveId)
-| project
-    DeviceName,
-    DeviceId,
-    OSPlatform,
-    SoftwareName,
-    SoftwareVendor,
-    SoftwareVersion,
-    VulnerabilitySeverityLevel,
-    CveId,
-    RecommendedSecurityUpdate,
-    RecommendedSecurityUpdateId,
-    CveTags
-| order by
-    CveId asc,
-    DeviceName asc
-"""
-
-
-# ============================================================
-# STREAMLIT RUNTIME
-# ============================================================
-
-if st.button(
-    "🔄 Sync & Poll Threat Channels",
-    type="primary"
-):
-
-    status_box = st.empty()
-
-    status_box.info(
-        "Harvesting threat channels..."
-    )
-
-    (
-        discovered_links,
-        source_health
-    ) = execute_pipeline_harvest()
-
-    # --------------------------------------------------------
-    # Very important diagnostic section
-    # --------------------------------------------------------
-
-    st.subheader(
-        "🩺 Source Health"
-    )
-
-    health_df = pd.DataFrame(
-        [
-            {
-                "Source":
-                    source,
-
-                "Status":
-                    status,
-            }
-            for source, status
-            in source_health.items()
-        ]
-    )
-
-    st.dataframe(
-        health_df,
-        use_container_width=True,
-        hide_index=True
-    )
-
-    if not discovered_links:
-
-        st.error(
-            "No threat intelligence "
-            "sources returned results. "
-            "Check Source Health above."
-        )
-
-        st.stop()
-
-    status_box.success(
-        f"Found {len(discovered_links)} "
-        "unique threat entries."
-    )
-
-    # --------------------------------------------------------
-    # Deep scan
-    # --------------------------------------------------------
-
-    with st.spinner(
-        "Deep scanning articles "
-        "for CVE identifiers..."
-    ):
-
-        scanned_results = (
-            scan_all_articles(
-                discovered_links
-            )
-        )
-
-    # --------------------------------------------------------
-    # Display
-    # --------------------------------------------------------
-
-    ui_df = pd.DataFrame(
-        [
-            {
-                "Source":
-                    record["source"],
-
-                "Category":
-                    record["category"],
-
-                "Headline":
-                    record["headline"],
-
-                "Detected CVEs":
-                    ", ".join(
-                        record["cves"]
-                    )
-                    if record["cves"]
-                    else "None",
-
-                "Scan Status":
-                    record["scan_status"],
-
-                "URL":
-                    record["url"],
-            }
-            for record
-            in scanned_results
-        ]
-    )
-
-    st.subheader(
-        f"📊 Live Threat Monitoring "
-        f"({len(ui_df)} rows)"
-    )
-
-    st.dataframe(
-        ui_df,
-        use_container_width=True,
-        hide_index=True,
-        column_config={
-            "URL":
-                st.column_config.LinkColumn(
-                    "URL"
-                )
+if auto:
+
+    @st.fragment(run_every=auto * 60)
+    def timer():
+        if time.time() - s.setdefault("tick", time.time()) >= auto * 60:
+            s.refresh = True
+            st.rerun()
+
+    timer()
+refresh = s.pop("refresh", False)
+if manual or refresh:
+    with st.spinner("Updating public intelligence…"):
+        progress = st.progress(0)
+        db.prune(retention)
+        sync(db, limit, depth, budget, progress.progress)
+        progress.empty()
+        s.tick = time.time()
+
+health = db.all("latest")
+last = max([r["Success"] for r in health if r["Success"]] or ["Never"])
+st.sidebar.caption("Last source success • " + last)
+public = db.all("article")
+kev = db.get("catalog", "kev") or {}
+groups = defaultdict(list)
+for row in s.records:
+    groups[row["CVE"]].append(row)
+cache = {k: db.index(k) for k in ("nvd", "epss")}
+facts = [
+    lookup(db, c, kev, cache)
+    for c in dict.fromkeys(c for a in public for c in a["CVEs"])
+]
+scores = [
+    assess(f, groups[f["CVE"]], bool(s.records), dict(zip(LEVELS, targets)))
+    for f in facts
+]
+scores.sort(key=lambda r: (r["Priority"] == "Critical", r["Risk"]), reverse=True)
+articles, risks, records = filters(public, scores, s.records)
+byid = {r["CVE"]: r for r in risks}
+matches = [
+    {
+        **byid[row["CVE"]],
+        **{
+            ("Assessment severity" if k == "Severity" else k): v for k, v in row.items()
         },
+    }
+    for row in records
+]
+critical = [r for r in risks if r["Severity"] == "Critical"]
+listed = [r for r in risks if r["KEV"] == "Yes"]
+matched = [r for r in risks if r["Matched"]]
+summary = briefing(articles, risks, matches, bool(s.records))
+if page not in (3, 10):
+    st.title("THREAT INTELLIGENCE COMMAND CENTER" if page == 0 else pages[page])
+    if page == 0:
+        st.caption("Enterprise Cyber Threat Monitoring & Vulnerability Intelligence")
+if not health:
+    st.info("Select Synchronize in the sidebar to load public intelligence.")
+elif any(h["Status"] in ["Failed", "Partial"] for h in health):
+    st.warning(
+        "Partial coverage. Retained evidence may be stale. See Source Health for details."
     )
-
-    # --------------------------------------------------------
-    # Metrics
-    # --------------------------------------------------------
-
-    all_cves = sorted(
-        {
-            cve
-            for result
-            in scanned_results
-            for cve
-            in result["cves"]
-        }
-    )
-
-    bleeping_count = sum(
-        1
-        for result
-        in scanned_results
-        if result["source"]
-        == "BleepingComputer"
-    )
-
-    col1, col2, col3 = (
-        st.columns(3)
-    )
-
-    col1.metric(
-        "Threat Entries",
-        len(scanned_results)
-    )
-
-    col2.metric(
-        "Unique CVEs",
-        len(all_cves)
-    )
-
-    col3.metric(
-        "BleepingComputer Entries",
-        bleeping_count
-    )
-
-    # --------------------------------------------------------
-    # Defender KQL
-    # --------------------------------------------------------
-
-    if all_cves:
-
-        st.subheader(
-            "🔎 Microsoft Defender KQL"
+st.caption(
+    "Last successful sync (any source) • "
+    + last
+    + "  |  Missing evidence and absent matches do not establish safety."
+)
+if page == 0:
+    available = any(r.get("CVSS") is not None for r in risks)
+    metrics = [
+        ("article", "Threat articles", len(articles)),
+        ("fingerprint", "Unique CVEs", len(risks)),
+        ("error", "Critical CVSS", len(critical) if available else None),
+        (
+            "warning",
+            "High CVSS",
+            sum(r["Severity"] == "High" for r in risks) if available else None,
+        ),
+        ("policy", "Known exploited", len(listed) if kev else None),
+        ("link", "Environment matches", len(matched) if s.records else None),
+        (
+            "devices",
+            "Affected assets",
+            len(assets(records))
+            if assets(records) or s.records and not records
+            else None,
+        ),
+        (
+            "schedule",
+            "Immediate remediation",
+            sum(r["Priority"] == "Critical" for r in risks)
+            if available or listed
+            else None,
+        ),
+        (
+            "sensors",
+            "Active sources",
+            sum(h["Status"] in ("OK", "Unchanged", "Partial") for h in health),
+        ),
+    ]
+    for i, (icon, k, v) in enumerate(metrics):
+        if i % 3 == 0:
+            cols = st.columns(3)
+        cols[i % 3].metric(
+            ":material/" + icon + ": " + k, v if v is not None and public else "—"
         )
-
-        st.code(
-            build_kql_query(
-                all_cves
-            ),
-            language="kusto"
+    st.subheader("Executive outlook")
+    st.text(summary)
+if page in (0, 6) and articles:
+    charts(articles, risks, kev)
+priorities = [
+    {
+        k: r.get(k)
+        for k in [
+            "CVE",
+            "Priority",
+            "Risk",
+            "Exposure",
+            "Assets",
+            "Target days",
+            "Action",
+            "Patches",
+            "Contributions",
+        ]
+    }
+    for r in risks
+]
+if page == 0:
+    table(priorities, "Organizational remediation targets")
+if page == 1:
+    table(articles, "Article index")
+    for a in articles[:50]:
+        with st.expander(a["Source"] + " • " + a["Title"][:120]):
+            st.text(a["Summary"])
+            st.text(", ".join(a["CVEs"]))
+            st.link_button("Read source", a["URL"])
+if page == 2:
+    st.caption(
+        "CVSS and patch references from NVD • EPSS from FIRST • exploitation evidence from CISA • risk and deadlines calculated locally. Blank means unavailable."
+    )
+    table(risks, "Vulnerability evidence")
+if page == 3:
+    st.info(
+        "INVENTORY NOT PROVIDED"
+        if not s.records
+        else "NO INVENTORY MATCH"
+        if not matches
+        else f"{len(matched)} matched CVEs"
+    )
+    table(matches, "Asset findings")
+    table(priorities, "Exposure assessment")
+if page == 4:
+    table(listed, "KEV in filtered intelligence")
+    table(list(kev.values()), "Full public catalog • independent of article filters")
+if page == 5:
+    st.subheader("Local management and technical briefing")
+    st.text(summary)
+    table(critical, "Critical CVSS findings")
+    st.caption(
+        "Optional Gemini analysis uses up to 50 unfiltered public CVE IDs and scores only. Verify generated statements."
+    )
+    if st.button("Generate public AI briefing"):
+        st.text(gemini(db, facts))
+    table(public, "Public references for AI analysis")
+if page in (7, 8):
+    options = {
+        "All in scope": risks,
+        "Critical CVSS": critical,
+        "KEV": listed,
+        "Entire KEV catalog (unfiltered)": [{"CVE": c} for c in kev],
+        "Environment matches": matched,
+        "Selected": [],
+    }
+    group = st.selectbox("Defender query scope", list(options))
+    values = (
+        st.multiselect("Select CVEs", list(byid))
+        if group == "Selected"
+        else [r["CVE"] for r in options[group]]
+    )
+    batches = queries(values)
+    if batches:
+        st.download_button(
+            "Download Defender KQL",
+            f"// Generated {now()} | Latest success {last} | {group}\n// Filters "
+            + json.dumps({k: v for k, v in s.items() if k.startswith("f")}, default=str)
+            + "\n"
+            + ";\n\n".join(batches),
+            "defender.kql",
         )
+        if page == 7:
+            st.caption(
+                "Use the copy control on each code block. Run batches separately in Defender XDR."
+            )
+            for q in batches:
+                st.code(q, language="kusto")
+    else:
+        st.caption("No CVEs selected.")
+if page == 8:
+    metadata = {
+        "Generated UTC": now(),
+        "Last success": last,
+        "Filters": json.dumps(
+            {k: v for k, v in s.items() if k.startswith("f")}, default=str
+        ),
+        "Sources": ", ".join(a["Source"] for a in health if a["Success"]),
+        "Briefing": summary,
+    }
+    tables = {
+        "Executive Summary": [metadata],
+        "Threat Articles": articles,
+        "CVE Intelligence": risks,
+        "Critical Vulnerabilities": critical,
+        "Environment Matches": matches,
+        "CISA KEV": list(kev.values()),
+        "Remediation Priorities": priorities,
+        "Source Health": health,
+    }
+    st.warning(
+        "Exposure, workbook and JSON exports may contain private inventory. Store securely."
+    )
+    st.download_button(
+        "Executive summary PDF", pdf([metadata]), "executive.pdf", "application/pdf"
+    )
+    st.download_button("Excel workbook", workbook(tables), "intelligence.xlsx")
+    st.download_button(
+        "Full JSON",
+        json.dumps(tables, indent=2),
+        "intelligence.json",
+        "application/json",
+    )
+    for name, rows in [
+        ("Technical vulnerabilities", risks),
+        ("Environment exposure", matches),
+        ("Threat articles", articles),
+    ]:
+        if rows:
+            st.download_button(
+                name + " CSV",
+                csv(
+                    [
+                        {**r, **{k: v for k, v in metadata.items() if k != "Briefing"}}
+                        for r in rows
+                    ]
+                ),
+                name + ".csv",
+                "text/csv",
+            )
+    today = now()[:10]
+    daily = [a for a in articles if (a["Published"] or "")[:10] == today]
+    st.download_button(
+        "Daily report (UTC)",
+        json.dumps({"Scope summary": metadata, "Published today": daily}, indent=2),
+        "daily.json",
+    )
+if page == 9:
+    table(
+        health
+        or [
+            {"Source": n, "Status": "Not attempted"}
+            for n in [*FEEDS, "CISA KEV", "NVD", "EPSS"]
+        ],
+        "Latest attempts",
+    )
+    table(db.all("history"), "Synchronization history")
+st.divider()
+st.caption("Developed by Prasad Talekar | Threat Intelligence Operations")

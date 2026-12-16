@@ -1,0 +1,14 @@
+.env*
+.venv/
+**/secrets.toml
+*.sqlite*
+*.db*
+*.csv
+*.xls*
+*.pdf
+*.kql
+*.json
+__pycache__/
+.*cache/
+reports/
+uploads/
