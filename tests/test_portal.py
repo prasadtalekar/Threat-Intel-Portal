@@ -186,6 +186,8 @@ def test_sync(populated, monkeypatch):
 
 def test_navigation(populated):
     a = AppTest.from_file("../app.py", default_timeout=25).run()
+    assert a.selectbox(key="fdate").value == "Last 24 hours"
+    a.selectbox(key="fdate").select("All history").run()
     assert not a.exception and len(a.get("plotly_chart")) == 7
     for p in a.radio[0].options:
         a.radio[0].set_value(p).run()
@@ -198,6 +200,7 @@ def test_filters(populated):
         {"CVE": ID, "DeviceName": "Fixture", "Remediation Status": "Open"}
     ]
     a.run()
+    a.selectbox(key="fdate").select("All history").run()
     for k, v in [
         ("Source", "Fixture"),
         ("Severity", "Critical"),
@@ -215,6 +218,9 @@ def test_filters(populated):
     a.slider(key="fepss").set_value(80).run()
     assert a.metric[1].value == "0"
     next(b for b in a.button if b.label == "Reset filters").click().run()
+    assert a.selectbox(key="fdate").value == "Last 24 hours"
+    assert a.metric[1].value == "0"
+    a.selectbox(key="fdate").select("All history").run()
     assert a.metric[1].value == "3"
     for value in ["Last 24 hours", "Last 7 days", "Last 30 days", "Custom"]:
         a.selectbox(key="fdate").select(value).run()
@@ -260,3 +266,77 @@ def test_ai_boundary(db, monkeypatch):
 def test_empty(db):
     a = AppTest.from_file("../app.py", default_timeout=20).run()
     assert not a.exception and a.metric[0].value == "—"
+
+
+def test_cve_program_fallback(db, monkeypatch):
+    record = {
+        "cveMetadata": {"state": "PUBLISHED", "cveId": ID},
+        "containers": {
+            "cna": {
+                "providerMetadata": {"shortName": "Example"},
+                "metrics": [{"cvssV3_1": {"version": "3.1", "baseScore": 9.8}}],
+            }
+        },
+    }
+    monkeypatch.setattr(src, "fetch", lambda *a: (json.dumps(record), 200, {}))
+    db.put("cna", ID, src.read_cna(db, ID))
+    r = src.lookup(db, ID, {})
+    assert (r["Severity"], r["Scorer"], r["CVSS"]) == ("Critical", "Example", 9.8)
+    db.put("nvd", ID, {"CVSS": 6.2, "Severity": "Medium"})
+    assert src.lookup(db, ID, {})["Score source"] == "NVD"
+    record["cveMetadata"]["state"] = "REJECTED"
+    with pytest.raises(ValueError):
+        src.read_cna(db, ID)
+
+
+def test_batch(db, monkeypatch):
+    requested = []
+
+    def mock_fetch(db, url, **kw):
+        if url.startswith(src.NVD):
+            requested.append(url)
+            return (
+                json.dumps(
+                    {
+                        "vulnerabilities": [
+                            {
+                                "cve": {
+                                    "id": ID,
+                                    "metrics": {
+                                        "cvssMetricV2": [
+                                            {
+                                                "baseSeverity": "HIGH",
+                                                "cvssData": {
+                                                    "baseScore": 8,
+                                                    "version": "2.0",
+                                                },
+                                            }
+                                        ]
+                                    },
+                                }
+                            }
+                        ]
+                    }
+                ),
+                200,
+                {},
+            )
+        raise src.Problem("offline")
+
+    monkeypatch.setattr(src, "fetch", mock_fetch)
+    db.put("article", "demo", {"CVEs": [ID, "CVE-2025-2222"]})
+    src.sync(db, 1, 0, 100)
+    assert requested == [src.NVD + "?cveIds=" + ID + ",CVE-2025-2222"]
+    assert src.lookup(db, ID, {})["Severity"] == "High"
+    assert src.lookup(db, "CVE-2025-2222", {})["CVSS"] is None
+
+
+def test_article_order():
+    from dashboard import article_order
+
+    rows = [
+        {"Source": name, "CVEs": ids}
+        for ids in [[], [ID]]
+        for name in ["Other", "The Hacker News", "BleepingComputer"]
+    ]
+    assert article_order(rows) == rows[::-1]

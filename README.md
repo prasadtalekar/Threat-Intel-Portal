@@ -36,8 +36,9 @@ flowchart LR
 - `sources.py` runs four workers, checks robots policies, restricts redirects to configured HTTPS hosts, verifies TLS, retries transient failures and honors rate-limit cooldowns. Only public article CVEs reach NVD or FIRST. The KEV catalog is retrieved independently. No exploit checks or tenant queries run.
 - `database.py` manages article upserts by normalized URL, feed validators, daily enrichment caches, last successful snapshots and attempt history. The latest successful article replaces the previous version. Multiple publishers linking the same normalized URL can collapse into one record.
 - `intel_agent.py` handles file validation, scoring and Defender queries. `dashboard.py` handles filtering, charts and table styling. `reports.py` produces local reports and optional AI output. `app.py` coordinates session state.
-- Settings default to ten entries and one full body per source, three NVD lookups per synchronization, 90 days of retention and manual updates. Higher limits increase latency. FIRST processes up to 80 stale public IDs per sync. NVD requests are spaced by 6.2 seconds within the job. Large backlogs need repeated synchronizations. Feed-only results can miss body references. Clearing request caches preserves observations and rate limits. Retention runs during sync.
-- Filters scope articles by publication date in UTC and vulnerabilities by their linked articles. Undated articles appear under All history. Risk uses all applied assessment records even when viewing a single remediation status. The complete KEV catalog, catalog trend, health history and public AI snapshot are independent of article filters. Search within a table affects that table only.
+- Settings default to ten entries and one full body per source, 100 CVEs per synchronization per score source, 90 days of retention and manual updates. Higher limits increase latency. FIRST processes up to 80 stale public IDs per sync. NVD requests batch up to 100 identifiers with 6.2 seconds between batches. KEV-listed IDs come first. Missing scores are checked against CNA records from the official CVE Program list. Score source and Scorer identify provenance. Unknown means neither source has supplied a usable score yet. Large backlogs need repeated synchronizations. Feed-only results can miss body references. Clearing request caches preserves observations and rate limits. Retention runs during sync.
+- The top-right Light mode toggle switches between black and white backgrounds for the current session. The article index puts entries with CVEs first. Within each group BleepingComputer precedes The Hacker News, then other publishers.
+- The default publication window and Reset filters use the last 24 hours. Choose All history to include older articles. Filters scope articles by publication date in UTC and vulnerabilities by their linked articles. Undated articles appear under All history. Risk uses all applied assessment records even when viewing a single remediation status. The complete KEV catalog, catalog trend, health history and public AI snapshot are independent of article filters. Search within a table affects that table only.
 
 ## Configuration and deployment
 
@@ -64,6 +65,7 @@ The selected Codex instance matched the latest published configuration. A reques
 | The Hacker News | feeds.feedburner.com, thehackernews.com | Proxy blocked |
 | Rapid7 | www.rapid7.com | Proxy blocked |
 | CVEFeed.io | cvefeed.io | Proxy blocked |
+| CVE Program fallback | raw.githubusercontent.com | Microsoft CVE-2026-142748 score verified |
 | NVD 2.0 | services.nvd.nist.gov | Proxy blocked |
 | CISA KEV | www.cisa.gov | Proxy blocked |
 | FIRST EPSS | api.first.org | Proxy blocked |

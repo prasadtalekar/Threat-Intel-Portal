@@ -6,7 +6,7 @@ from collections import defaultdict
 
 import streamlit as st
 
-from dashboard import charts, filters, table
+from dashboard import article_order, charts, filters, table
 from database import Store
 from intel_agent import (
     FIELDS,
@@ -51,7 +51,23 @@ pages = [
 ]
 db = Store()
 s = st.session_state
-s.setdefault("options", [10, 1, 3, 90, 0, 1, 7, 30, 90])
+with st.container(horizontal=True, horizontal_alignment="right"):
+    light = st.toggle(
+        "Light mode",
+        key="light_mode",
+        help="Switch between black and white backgrounds",
+    )
+# The data grid uses a canvas. Apply the same lightness transformation to the
+# entire rendered app so charts, menus and grids stay consistent.
+st.html("""<style>
+.stApp,[data-testid="stHeader"]{background:#000}
+</style>""")
+if light:
+    st.html("""<style>
+    html {filter:invert(1) hue-rotate(180deg);background:black}
+    .stApp [data-testid="stSidebar"]{background:#101419}
+    </style>""")
+s.setdefault("options", [10, 1, 100, 90, 0, 1, 7, 30, 90])
 s.setdefault("records", [])
 s.setdefault("generation", 0)
 limit, depth, budget, retention, auto, *targets = s.options
@@ -68,13 +84,13 @@ if page == 10:
                 [
                     "Articles per source",
                     "Article bodies per source",
-                    "NVD lookups per sync",
+                    "CVEs per source per sync (NVD / CVE Program)",
                     "Retention in days",
                     "Active refresh minutes (0 disables)",
                 ]
                 + [l + " target days" for l in LEVELS],
                 [1, 0, 1, 1, 0, 0, 0, 0, 0],
-                [50, 10, 20, 730, 1440, 365, 365, 365, 365],
+                [50, 10, 500, 730, 1440, 365, 365, 365, 365],
                 s.options,
             )
         ]
@@ -159,7 +175,7 @@ kev = db.get("catalog", "kev") or {}
 groups = defaultdict(list)
 for row in s.records:
     groups[row["CVE"]].append(row)
-cache = {k: db.index(k) for k in ("nvd", "epss")}
+cache = {k: db.index(k) for k in ("nvd", "epss", "cna")}
 facts = [
     lookup(db, c, kev, cache)
     for c in dict.fromkeys(c for a in public for c in a["CVEs"])
@@ -262,7 +278,20 @@ priorities = [
 if page == 0:
     table(priorities, "Organizational remediation targets")
 if page == 1:
-    table(articles, "Article index")
+    articles = article_order(articles)
+    table(
+        [
+            {
+                "Source": a["Source"],
+                "CVEs": a["CVEs"],
+                "Title": a["Title"],
+                "Published": a["Published"],
+                **a,
+            }
+            for a in articles
+        ],
+        "Article index",
+    )
     for a in articles[:50]:
         with st.expander(a["Source"] + " • " + a["Title"][:120]):
             st.text(a["Summary"])
@@ -270,8 +299,13 @@ if page == 1:
             st.link_button("Read source", a["URL"])
 if page == 2:
     st.caption(
-        "CVSS and patch references from NVD • EPSS from FIRST • exploitation evidence from CISA • risk and deadlines calculated locally. Blank means unavailable."
+        "CVSS from NVD or the CVE Program • patch references from NVD • EPSS from FIRST • exploitation evidence from CISA • risk and deadlines calculated locally. Blank means unavailable."
     )
+    if risks:
+        scored = sum(row.get("CVSS") is not None for row in risks)
+        st.caption(
+            f"CVSS available for {scored} of {len(risks)} CVEs. Synchronize to refresh pending scores. Check Source Health for failures."
+        )
     table(risks, "Vulnerability evidence")
 if page == 3:
     st.info(
@@ -391,7 +425,7 @@ if page == 9:
         health
         or [
             {"Source": n, "Status": "Not attempted"}
-            for n in [*FEEDS, "CISA KEV", "NVD", "EPSS"]
+            for n in [*FEEDS, "CISA KEV", "NVD", "EPSS", "CVE Program"]
         ],
         "Latest attempts",
     )

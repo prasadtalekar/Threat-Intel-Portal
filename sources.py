@@ -15,7 +15,7 @@ import requests
 from bs4 import BeautifulSoup
 
 from database import Store
-from intel_agent import extract
+from intel_agent import PATTERN, extract
 
 FEEDS = {
     "BleepingComputer": "https://www.bleepingcomputer.com/feed/",
@@ -34,7 +34,8 @@ KEV = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabil
 NVD = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 EPSS = "https://api.first.org/data/v1/epss"
 HOSTS = {urlsplit(u).hostname for u in [*FEEDS.values(), KEV, NVD, EPSS]} | {
-    "thehackernews.com"
+    "thehackernews.com",
+    "raw.githubusercontent.com",
 }
 AGENT = "ThreatIntelPortal"
 FIX = {
@@ -253,21 +254,82 @@ def parse(source: str, data: bytes, limit: int) -> list:
     return list(rows.values())
 
 
+def score_fields(metrics: dict) -> dict:
+    """Read published base scores. CVSS v2 carries severity outside cvssData."""
+    for version in ("V40", "V31", "V30", "V2"):
+        entries = metrics.get("cvssMetric" + version, [])
+        for metric in sorted(entries, key=lambda m: m.get("type") != "Primary"):
+            cv = metric.get("cvssData", {})
+            score = cv.get("baseScore")
+            if type(score) not in (int, float) or not 0 <= score <= 10:
+                continue
+            severity = cv.get("baseSeverity") or metric.get("baseSeverity")
+            if not severity:
+                if version == "V2":
+                    severity = (
+                        "High" if score >= 7 else "Medium" if score >= 4 else "Low"
+                    )
+                else:
+                    severity = (
+                        "Critical"
+                        if score >= 9
+                        else "High"
+                        if score >= 7
+                        else "Medium"
+                        if score >= 4
+                        else "Low"
+                        if score
+                        else "None"
+                    )
+            return {
+                "CVSS": score,
+                "Severity": severity.title(),
+                "Version": cv.get("version"),
+                "Scorer": metric.get("source"),
+            }
+    return {}
+
+
+def cna_url(cve: str) -> str:
+    if not PATTERN.fullmatch(cve):
+        raise ValueError("Invalid public CVE")
+    _, year, number = cve.split("-")
+    return f"https://raw.githubusercontent.com/CVEProject/cvelistV5/main/cves/{year}/{number[:-3]}xxx/{cve}.json"
+
+
+def read_cna(db: Store, cve: str) -> dict:
+    """Use only scores published by the assigning authority in the official CVE list."""
+    raw, _, _ = fetch(db, cna_url(cve))
+    record = json.loads(raw)
+    meta = record["cveMetadata"]
+    if meta["cveId"] != cve or meta["state"] != "PUBLISHED":
+        raise ValueError("Mismatched or unpublished CVE")
+    cna = record["containers"]["cna"]
+    metrics = {}
+    for row in cna.get("metrics", []):
+        for key in ("cvssV4_0", "cvssV3_1", "cvssV3_0", "cvssV2_0"):
+            if key in row:
+                suffix = key[4:].replace("_", "").replace("V20", "V2")
+                metrics.setdefault("cvssMetric" + suffix, []).append(
+                    {
+                        "cvssData": row[key],
+                        "source": cna["providerMetadata"].get("shortName"),
+                    }
+                )
+    return {**score_fields(metrics), "CNA_checked": now()}
+
+
+def fallback_records(db: Store, ids: list):
+    """Bound parallel reads and avoid queuing the entire backlog on failure."""
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        for start in range(0, len(ids), 3):
+            tasks = {pool.submit(read_cna, db, c): c for c in ids[start : start + 3]}
+            for future in as_completed(tasks):
+                yield tasks[future], future
+
+
 def enrich_nvd(item: dict) -> dict:
-    metrics = item.get("metrics", {})
-    cv = next(
-        (
-            m["cvssData"]
-            for v in ["V40", "V31", "V30", "V2"]
-            for m in sorted(
-                metrics.get("cvssMetric" + v, []),
-                key=lambda x: x.get("type") != "Primary",
-            )
-        ),
-        {},
-    )
-    if cv and not 0 <= cv["baseScore"] <= 10:
-        raise ValueError("Invalid CVSS")
+    fields = score_fields(item.get("metrics", {}))
     refs = item.get("references", [])
     pairs = {
         (parts[3], parts[4])
@@ -277,9 +339,7 @@ def enrich_nvd(item: dict) -> dict:
         if c.get("vulnerable") and len(parts := c["criteria"].split(":")) > 4
     }
     return dict(
-        CVSS=cv.get("baseScore"),
-        Version=cv.get("version"),
-        Severity=cv.get("baseSeverity", "Unknown").title(),
+        **fields,
         Description=next(
             (d["value"] for d in item.get("descriptions", []) if d["lang"] == "en"),
             None,
@@ -301,6 +361,33 @@ def lookup(db: Store, cve: str, kev: dict, cache=None) -> dict:
         "Severity": "Unknown",
         **(cache["nvd"].get(cve, {}) if cache else db.get("nvd", cve) or {}),
         **(cache["epss"].get(cve, {}) if cache else db.get("epss", cve) or {}),
+    }
+    fallback = cache.get("cna", {}).get(cve, {}) if cache else db.get("cna", cve) or {}
+    if data.get("CVSS") is not None and data.get("Severity") in ("Unknown", None):
+        # Upgrade cached scores that predate support for legacy severity fields.
+        version = "V2" if str(data.get("Version")).startswith("2") else "V31"
+        data["Severity"] = score_fields(
+            {"cvssMetric" + version: [{"cvssData": {"baseScore": data["CVSS"]}}]}
+        ).get("Severity", "Unknown")
+    if data.get("CVSS") is not None:
+        origin = "NVD"
+    elif fallback.get("CVSS") is not None:
+        data.update(fallback)
+        origin = "CVE Program"
+    else:
+        origin = (
+            "No published score found"
+            if fallback.get("CNA_checked")
+            else "Pending / unavailable"
+        )
+    data = {
+        "CVE": cve,
+        "Severity": data.get("Severity", "Unknown"),
+        "CVSS": data.get("CVSS"),
+        "Version": data.get("Version"),
+        "Score source": origin,
+        "Scorer": data.get("Scorer"),
+        **data,
     }
     if k:
         data.update(
@@ -383,9 +470,43 @@ def sync(db: Store, limit: int, depth: int, budget: int, progress=lambda *a: Non
                     raise Problem("Empty catalog • check CISA", 200)
                 db.put("catalog", "kev", items)
                 h["CVEs"] = len(items)
+            elif name == "CVE Program":
+                primary = db.index("nvd")
+                recent = db.index("cna", 86400)
+                pending = [
+                    c
+                    for c in ids
+                    if primary.get(c, {}).get("CVSS") is None and c not in recent
+                ]
+                if not pending:
+                    h["Status"] = "Cached" if ids else "No public IDs"
+                    return
+                h["CVEs"] = 0
+                errors = 0
+                # Limit outstanding work so a rate limit stops subsequent groups.
+                for c, result in fallback_records(db, pending[:budget]):
+                    try:
+                        db.put("cna", c, result.result())
+                        h["CVEs"] += 1
+                    except Problem as exc:
+                        if exc.status != 404:
+                            raise
+                        db.put("cna", c, {"missing": True})
+                        errors += 1
+                    except (ValueError, KeyError, TypeError):
+                        errors += 1
+                if not h["CVEs"]:
+                    raise Problem("No published records returned • check coverage")
+                h["HTTP"] = 200
+                if errors:
+                    h.update(
+                        Status="Partial",
+                        Detail=f"{errors} records unavailable or invalid",
+                    )
             else:
                 fresh = db.index(name.lower(), 86400)
-                stale = [c for c in ids if c not in fresh]
+                misses = db.index("nvd_attempt", 86400) if name == "NVD" else {}
+                stale = [c for c in ids if c not in fresh and c not in misses]
                 if not stale:
                     h["Status"] = "Cached" if ids else "No public IDs"
                     return
@@ -408,14 +529,23 @@ def sync(db: Store, limit: int, depth: int, budget: int, progress=lambda *a: Non
                         )
                         h["CVEs"] += 1
                 else:
-                    for i, c in enumerate(stale[:budget]):
-                        if i:
+                    for start in range(0, min(len(stale), budget), 100):
+                        if start:
                             time.sleep(6.2)
-                        raw, h["HTTP"], _ = fetch(db, NVD + "?cveId=" + c)
-                        for x in json.loads(raw)["vulnerabilities"]:
-                            if x["cve"]["id"] == c:
-                                db.put("nvd", c, enrich_nvd(x["cve"]))
-                                h["CVEs"] += 1
+                        batch = stale[start : min(start + 100, budget)]
+                        raw, h["HTTP"], _ = fetch(
+                            db, NVD + "?cveIds=" + ",".join(batch)
+                        )
+                        returned = set()
+                        for entry in json.loads(raw)["vulnerabilities"]:
+                            item = entry["cve"]
+                            c = item["id"]
+                            if c in batch:
+                                db.put("nvd", c, enrich_nvd(item))
+                                returned.add(c)
+                        h["CVEs"] += len(returned)
+                        for c in set(batch) - returned:
+                            db.put("nvd_attempt", c, {"checked": now()})
                 if not h["CVEs"]:
                     raise Problem("Empty API result • check coverage", 200)
             h["Success"] = now()
@@ -435,8 +565,17 @@ def sync(db: Store, limit: int, depth: int, budget: int, progress=lambda *a: Non
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         ids = []
-        for offset, names in [(0, [*FEEDS, "CISA KEV"]), (12, ["NVD", "EPSS"])]:
+        for offset, names in [
+            (0, [*FEEDS, "CISA KEV"]),
+            (12, ["NVD", "EPSS"]),
+            (14, ["CVE Program"]),
+        ]:
             for i, f in enumerate(as_completed([pool.submit(job, n) for n in names])):
                 f.result()
-                progress((offset + i + 1) / 14)
-            ids = list(dict.fromkeys(c for a in db.all("article") for c in a["CVEs"]))
+                progress((offset + i + 1) / 15)
+            if not offset:
+                kev = db.get("catalog", "kev") or {}
+                ids = sorted(
+                    dict.fromkeys(c for a in db.all("article") for c in a["CVEs"]),
+                    key=lambda c: c not in kev,
+                )

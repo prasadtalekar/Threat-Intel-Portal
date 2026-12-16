@@ -16,6 +16,21 @@ COLORS = dict(
 )
 
 
+def article_order(rows: list) -> list:
+    """Prioritize CVE presence, then publisher, then most recent publication."""
+    order = {"BleepingComputer": 0, "The Hacker News": 1}
+
+    def key(row):
+        published = pd.to_datetime(row.get("Published"), utc=True, errors="coerce")
+        return (
+            not bool(row["CVEs"]),
+            order.get(row["Source"], 2),
+            -published.timestamp() if pd.notna(published) else float("inf"),
+        )
+
+    return sorted(rows, key=key)
+
+
 def filters(articles, risks, records):
     with st.sidebar.expander("Global filters"):
 
@@ -25,6 +40,7 @@ def filters(articles, risks, records):
         period = st.selectbox(
             "Publication window",
             ["All history", "Last 24 hours", "Last 7 days", "Last 30 days", "Custom"],
+            index=1,
             key="fdate",
         )
         dates = (
@@ -117,7 +133,11 @@ def table(rows: list, title: str):
         styled,
         hide_index=True,
         width="stretch",
-        column_config={"URL": st.column_config.LinkColumn("Reference")},
+        column_config={
+            "CVSS": st.column_config.NumberColumn(format="%.1f"),
+            "NVD URL": st.column_config.LinkColumn("NVD"),
+            "URL": st.column_config.LinkColumn("Reference"),
+        },
     )
 
 
