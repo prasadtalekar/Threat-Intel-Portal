@@ -36,19 +36,19 @@ h1{font-size:clamp(1.4rem,2.6vw,2.5rem)!important;letter-spacing:-.04em}
 </style>""",
     unsafe_allow_html=True,
 )
-pages = [
-    "Executive Dashboard",
-    "Live Threat Intelligence",
-    "Vulnerability Intelligence",
-    "Environment Exposure",
-    "CISA KEV Intelligence",
-    "AI Executive Briefing",
-    "Threat Trends & Analytics",
-    "Microsoft Defender KQL Generator",
-    "Reports & Downloads",
-    "Source Health",
-    "Settings",
-]
+pages = {
+    "live": "Live Threat Intelligence",
+    "vulnerabilities": "Vulnerability Intelligence",
+    "kql": "Microsoft Defender KQL Query Generator",
+    "dashboard": "Executive Dashboard",
+    "exposure": "Environment Exposure",
+    "kev": "CISA KEV Intelligence",
+    "briefing": "AI Executive Briefing",
+    "trends": "Threat Trends & Analytics",
+    "reports": "Reports & Downloads",
+    "health": "Source Health",
+    "settings": "Settings",
+}
 db = Store()
 s = st.session_state
 with st.container(horizontal=True, horizontal_alignment="right"):
@@ -73,9 +73,10 @@ s.setdefault("generation", 0)
 limit, depth, budget, retention, auto, *targets = s.options
 with st.sidebar:
     st.subheader(":material/shield:  WATCH ENGINE   /   2.0")
-    page = pages.index(st.radio("Workspace", pages, label_visibility="collapsed"))
+    label = st.radio("Workspace", list(pages.values()), label_visibility="collapsed")
+    page = next(key for key, title in pages.items() if title == label)
     manual = st.button(":material/sync: Synchronize", type="primary", width="stretch")
-if page == 10:
+if page == "settings":
     st.header("Settings")
     with st.form("settings"):
         new = [
@@ -103,7 +104,7 @@ if page == 10:
     st.info(
         "Organizational risk points • CVSS × 3, EPSS × 15, KEV 15 plus confirmed exploitation 10, inventory match 15, business criticality up to 10, named assets up to 5. Missing signals add zero. See README for overrides."
     )
-if page == 3:
+if page == "exposure":
     st.header("Private assessment")
     st.download_button("Download CSV template", ",".join(FIELDS) + "\n", "template.csv")
     if st.button("Clear uploaded data"):
@@ -200,9 +201,11 @@ critical = [r for r in risks if r["Severity"] == "Critical"]
 listed = [r for r in risks if r["KEV"] == "Yes"]
 matched = [r for r in risks if r["Matched"]]
 summary = briefing(articles, risks, matches, bool(s.records))
-if page not in (3, 10):
-    st.title("THREAT INTELLIGENCE COMMAND CENTER" if page == 0 else pages[page])
-    if page == 0:
+if page not in ("exposure", "settings"):
+    st.title(
+        "THREAT INTELLIGENCE COMMAND CENTER" if page == "dashboard" else pages[page]
+    )
+    if page == "dashboard":
         st.caption("Enterprise Cyber Threat Monitoring & Vulnerability Intelligence")
 if not health:
     st.info("Select Synchronize in the sidebar to load public intelligence.")
@@ -215,7 +218,7 @@ st.caption(
     + last
     + "  |  Missing evidence and absent matches do not establish safety."
 )
-if page == 0:
+if page == "dashboard":
     available = any(r.get("CVSS") is not None for r in risks)
     metrics = [
         ("article", "Threat articles", len(articles)),
@@ -256,7 +259,7 @@ if page == 0:
         )
     st.subheader("Executive outlook")
     st.text(summary)
-if page in (0, 6) and articles:
+if page in ("dashboard", "trends") and articles:
     charts(articles, risks, kev)
 priorities = [
     {
@@ -275,9 +278,9 @@ priorities = [
     }
     for r in risks
 ]
-if page == 0:
+if page == "dashboard":
     table(priorities, "Organizational remediation targets")
-if page == 1:
+if page == "live":
     articles = article_order(articles)
     table(
         [
@@ -297,7 +300,7 @@ if page == 1:
             st.text(a["Summary"])
             st.text(", ".join(a["CVEs"]))
             st.link_button("Read source", a["URL"])
-if page == 2:
+if page == "vulnerabilities":
     st.caption(
         "CVSS from NVD or the CVE Program • patch references from NVD • EPSS from FIRST • exploitation evidence from CISA • risk and deadlines calculated locally. Blank means unavailable."
     )
@@ -307,7 +310,7 @@ if page == 2:
             f"CVSS available for {scored} of {len(risks)} CVEs. Synchronize to refresh pending scores. Check Source Health for failures."
         )
     table(risks, "Vulnerability evidence")
-if page == 3:
+if page == "exposure":
     st.info(
         "INVENTORY NOT PROVIDED"
         if not s.records
@@ -317,10 +320,10 @@ if page == 3:
     )
     table(matches, "Asset findings")
     table(priorities, "Exposure assessment")
-if page == 4:
+if page == "kev":
     table(listed, "KEV in filtered intelligence")
     table(list(kev.values()), "Full public catalog • independent of article filters")
-if page == 5:
+if page == "briefing":
     st.subheader("Local management and technical briefing")
     st.text(summary)
     table(critical, "Critical CVSS findings")
@@ -330,7 +333,7 @@ if page == 5:
     if st.button("Generate public AI briefing"):
         st.text(gemini(db, facts))
     table(public, "Public references for AI analysis")
-if page in (7, 8):
+if page in ("kql", "reports"):
     options = {
         "All in scope": risks,
         "Critical CVSS": critical,
@@ -345,6 +348,28 @@ if page in (7, 8):
         if group == "Selected"
         else [r["CVE"] for r in options[group]]
     )
+    if page == "kql":
+        with st.container(horizontal=True, vertical_alignment="center"):
+            selected_levels = [
+                level
+                for level in [*LEVELS, "Unknown"]
+                if st.checkbox(
+                    level, value=level in ("Critical", "High"), key="kql_" + level
+                )
+            ]
+            st.caption(
+                "Use the copy control on each code block. Run batches separately in Defender XDR."
+            )
+
+        def severity_for(cve: str) -> str:
+            # The full KEV catalog can contain IDs outside the filtered article set.
+            row = byid.get(cve) or lookup(db, cve, kev, cache)
+            return row.get("Severity") or "Unknown"
+
+        values = [c for c in values if severity_for(c) in selected_levels]
+        group += " | Severity: " + ", ".join(selected_levels)
+        if values:
+            st.caption(f"{len(values)} CVEs selected")
     batches = queries(values)
     if batches:
         st.download_button(
@@ -355,15 +380,15 @@ if page in (7, 8):
             + ";\n\n".join(batches),
             "defender.kql",
         )
-        if page == 7:
-            st.caption(
-                "Use the copy control on each code block. Run batches separately in Defender XDR."
-            )
+        if page == "kql":
             for q in batches:
                 st.code(q, language="kusto")
     else:
-        st.caption("No CVEs selected.")
-if page == 8:
+        if page == "kql" and not selected_levels:
+            st.caption("Select at least one severity to generate a query.")
+        else:
+            st.caption("No CVEs match the current scope and filters.")
+if page == "reports":
     metadata = {
         "Generated UTC": now(),
         "Last success": last,
@@ -420,7 +445,7 @@ if page == 8:
         json.dumps({"Scope summary": metadata, "Published today": daily}, indent=2),
         "daily.json",
     )
-if page == 9:
+if page == "health":
     table(
         health
         or [

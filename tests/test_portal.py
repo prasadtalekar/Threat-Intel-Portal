@@ -188,6 +188,7 @@ def test_navigation(populated):
     a = AppTest.from_file("../app.py", default_timeout=25).run()
     assert a.selectbox(key="fdate").value == "Last 24 hours"
     a.selectbox(key="fdate").select("All history").run()
+    a.radio[0].set_value("Executive Dashboard").run()
     assert not a.exception and len(a.get("plotly_chart")) == 7
     for p in a.radio[0].options:
         a.radio[0].set_value(p).run()
@@ -201,6 +202,7 @@ def test_filters(populated):
     ]
     a.run()
     a.selectbox(key="fdate").select("All history").run()
+    a.radio[0].set_value("Executive Dashboard").run()
     for k, v in [
         ("Source", "Fixture"),
         ("Severity", "Critical"),
@@ -265,6 +267,7 @@ def test_ai_boundary(db, monkeypatch):
 
 def test_empty(db):
     a = AppTest.from_file("../app.py", default_timeout=20).run()
+    a.radio[0].set_value("Executive Dashboard").run()
     assert not a.exception and a.metric[0].value == "—"
 
 
@@ -340,3 +343,38 @@ def test_article_order():
         for name in ["Other", "The Hacker News", "BleepingComputer"]
     ]
     assert article_order(rows) == rows[::-1]
+
+
+def test_kql_severity_controls(db):
+    levels = ["Critical", "High", "Medium", "Low", "Unknown"]
+    ids = [f"CVE-2025-{1000 + i}" for i in range(5)]
+    article = src.parse("Fixture", RSS, 1)[0]
+    article.update(CVEs=ids, Published=src.now())
+    db.put("article", article["URL"], article)
+    for c, level in zip(ids, levels[:4]):
+        db.put("nvd", c, {"Severity": level})
+    a = AppTest.from_file("../app.py", default_timeout=25).run()
+    assert a.radio[0].options[:4] == [
+        "Live Threat Intelligence",
+        "Vulnerability Intelligence",
+        "Microsoft Defender KQL Query Generator",
+        "Executive Dashboard",
+    ]
+    assert a.radio[0].value == "Live Threat Intelligence"
+    a.radio[0].set_value("Microsoft Defender KQL Query Generator").run()
+    assert [x.label for x in a.checkbox] == levels
+    assert [x.value for x in a.checkbox] == [True, True, False, False, False]
+
+    def check(expected):
+        assert not a.exception
+        assert [x.value for x in a.code] == queries(expected)
+
+    check(ids[:2])
+    for i in range(2, 5):
+        a.checkbox[i].check().run()
+        check(ids[: i + 1])
+    for i in range(5):
+        a.checkbox[i].uncheck().run()
+        check(ids[i + 1 :])
+    a.checkbox[3].check().run()
+    check([ids[3]])
